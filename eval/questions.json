@@ -1,0 +1,52 @@
+[
+  {
+    "question": "What is Second Normal Form (2NF)?",
+    "expected_page": 12,
+    "answerable": true
+  },
+  {
+    "question": "What problem does database normalization solve?",
+    "expected_page": 11,
+    "answerable": true
+  },
+  {
+    "question": "When is a relation in Boyce-Codd Normal Form (BCNF)?",
+    "expected_page": 14,
+    "answerable": true
+  },
+  {
+    "question": "What does the ACID acronym stand for in transactions?",
+    "expected_page": 18,
+    "answerable": true
+  },
+  {
+    "question": "How does a B+ tree index speed up range queries?",
+    "expected_page": 22,
+    "answerable": true
+  },
+  {
+    "question": "What is the difference between an INNER JOIN and a LEFT JOIN?",
+    "expected_page": 6,
+    "answerable": true
+  },
+  {
+    "question": "What is a foreign key constraint?",
+    "expected_page": 4,
+    "answerable": true
+  },
+  {
+    "question": "Who won the 2011 cricket World Cup?",
+    "expected_page": null,
+    "answerable": false
+  },
+  {
+    "question": "What is the capital city of Australia?",
+    "expected_page": null,
+    "answerable": false
+  },
+  {
+    "question": "How do you bake a chocolate sourdough loaf?",
+    "expected_page": null,
+    "answerable": false
+  }
+]

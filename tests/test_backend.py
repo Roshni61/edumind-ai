@@ -59,6 +59,20 @@ def test_invalid_token_returns_401(client):
     )
     assert resp.status_code == 401
 
+    malformed = client.post(
+        "/ask",
+        headers={"Authorization": "Basic abc123"},
+        json={"question": "What is 2NF?"},
+    )
+    assert malformed.status_code == 401
+
+    empty_bearer = client.post(
+        "/ask",
+        headers={"Authorization": "Bearer "},
+        json={"question": "What is 2NF?"},
+    )
+    assert empty_bearer.status_code == 401
+
 
 def test_ask_uses_user_id_from_token_never_from_request(client, monkeypatch):
     captured = {}

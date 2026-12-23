@@ -209,6 +209,45 @@ def test_generate_quiz_fails_after_second_invalid_attempt(monkeypatch):
     assert calls == 2
 
 
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        "not json",
+        json.dumps([{"question": "Q?", "options": ["A", "B", "C"], "correct_index": 0}]),
+        json.dumps(
+            [
+                {
+                    "question": "Q?",
+                    "options": ["A", "B", "C", "D"],
+                    "correct_index": True,
+                }
+            ]
+        ),
+        json.dumps(
+            [
+                {
+                    "question": "Q?",
+                    "options": ["A", "B", "C", "D"],
+                    "correct_index": 4,
+                }
+            ]
+        ),
+        json.dumps(
+            [
+                {
+                    "question": "",
+                    "options": ["A", "B", "C", "D"],
+                    "correct_index": 0,
+                }
+            ]
+        ),
+    ],
+)
+def test_validate_quiz_json_rejects_malformed_mcqs(bad_payload):
+    with pytest.raises(ValueError):
+        study._validate_quiz_json(bad_payload, expected_count=1)
+
+
 def test_submit_quiz_grades_three_of_five_as_60_percent_and_blocks_resubmit(monkeypatch):
     questions = [
         {
