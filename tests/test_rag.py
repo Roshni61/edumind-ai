@@ -4,11 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from config import LLM_MODEL
+import config
 from core import rag
 
 
 def test_answer_uses_context_only_and_builds_citations_from_metadata(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
     captured = {}
 
     def _fake_search(question, filename):
@@ -40,7 +41,7 @@ def test_answer_uses_context_only_and_builds_citations_from_metadata(monkeypatch
 
     assert captured["search_args"] == ("What is 2NF?", "dbms.pdf")
     assert captured["llm_kwargs"] == {
-        "model": LLM_MODEL,
+        "model": config.LLM_MODEL,
         "temperature": 0,
         "reasoning": False,
         "num_ctx": 8192,
@@ -181,6 +182,81 @@ def test_answer_translates_ollama_connection_error(monkeypatch):
             raise ConnectionError("Connection refused: localhost:11434")
 
     monkeypatch.setattr(rag, "ChatOllama", _DownLLM)
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
 
     with pytest.raises(RuntimeError, match="(?i)ollama is not running"):
         rag.answer("What is DBMS?", "dbms.pdf")
+
+
+def test_answer_with_gemini_provider_and_citations(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(config, "LLM_PROVIDER", "gemini")
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(config, "GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(
+        rag,
+        "search",
+        lambda q, f: [
+            {
+                "file": "dbms.pdf",
+                "page": 12,
+                "text": "Second Normal Form (2NF) removes partial dependencies.",
+                "distance": 0.18,
+            }
+        ],
+    )
+
+    class _FakeGemini:
+        def __init__(self, **kwargs):
+            captured["kwargs"] = kwargs
+
+        def invoke(self, prompt):
+            return SimpleNamespace(content="2NF removes partial dependencies.")
+
+    monkeypatch.setattr(rag, "ChatGoogleGenerativeAI", _FakeGemini)
+
+    result = rag.answer("What is 2NF?", "dbms.pdf")
+
+    assert captured["kwargs"] == {
+        "model": "gemini-3.5-flash-lite",
+        "google_api_key": "test-key",
+        "temperature": 0,
+    }
+    assert result["answer"] == "2NF removes partial dependencies."
+    assert result["sources"][0]["file"] == "dbms.pdf"
+    assert result["sources"][0]["page"] == 12
+
+
+def test_answer_gemini_rate_limit_gives_clear_message(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "gemini")
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        rag,
+        "search",
+        lambda q, f: [{"file": "dbms.pdf", "page": 1, "text": "ctx", "distance": 0.1}],
+    )
+
+    class _LimitedGemini:
+        def __init__(self, **kwargs):
+            pass
+
+        def invoke(self, prompt):
+            raise Exception("429 RESOURCE_EXHAUSTED: rate limit exceeded")
+
+    monkeypatch.setattr(rag, "ChatGoogleGenerativeAI", _LimitedGemini)
+
+    with pytest.raises(RuntimeError, match="(?i)rate limit"):
+        rag.answer("What is 2NF?", "dbms.pdf")
+
+
+def test_answer_gemini_requires_api_key(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "gemini")
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(
+        rag,
+        "search",
+        lambda q, f: [{"file": "dbms.pdf", "page": 1, "text": "ctx", "distance": 0.1}],
+    )
+
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY is not set"):
+        rag.answer("What is 2NF?", "dbms.pdf")
