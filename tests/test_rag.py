@@ -1,0 +1,92 @@
+"""Tests for core.rag."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from config import LLM_MODEL
+from core import rag
+
+
+def test_answer_uses_context_only_and_builds_citations_from_metadata(monkeypatch):
+    captured = {}
+
+    def _fake_search(question, filename):
+        captured["search_args"] = (question, filename)
+        return [
+            {
+                "file": "dbms.pdf",
+                "page": 12,
+                "text": "Second Normal Form (2NF) removes partial dependencies.",
+                "distance": 0.12,
+            }
+        ]
+
+    class _FakeLLM:
+        def __init__(self, **kwargs):
+            captured["llm_kwargs"] = kwargs
+
+        def invoke(self, prompt):
+            captured["prompt"] = prompt
+            # Model tries to spoof a citation; rag.answer must ignore it for sources.
+            return SimpleNamespace(
+                content="2NF removes partial dependencies. (Source: fake.pdf, page 99)"
+            )
+
+    monkeypatch.setattr(rag, "search", _fake_search)
+    monkeypatch.setattr(rag, "ChatOllama", _FakeLLM)
+
+    result = rag.answer("What is 2NF?", "dbms.pdf")
+
+    assert captured["search_args"] == ("What is 2NF?", "dbms.pdf")
+    assert captured["llm_kwargs"] == {
+        "model": LLM_MODEL,
+        "temperature": 0,
+        "reasoning": False,
+        "num_ctx": 8192,
+    }
+    assert "ONLY the context" in captured["prompt"]
+    assert "Second Normal Form (2NF)" in captured["prompt"]
+    assert "2NF removes partial dependencies." in result["answer"]
+    assert len(result["sources"]) == 1
+    assert result["sources"][0]["file"] == "dbms.pdf"
+    assert result["sources"][0]["page"] == 12
+    assert "partial dependencies" in result["sources"][0]["snippet"]
+
+
+def test_answer_without_matching_chunks_skips_llm(monkeypatch):
+    monkeypatch.setattr(rag, "search", lambda q, f: [])
+
+    def _should_not_be_called(**kwargs):
+        raise AssertionError("ChatOllama should not be called when no chunks match")
+
+    monkeypatch.setattr(rag, "ChatOllama", _should_not_be_called)
+
+    result = rag.answer("Anything?", "dbms.pdf")
+    assert result["sources"] == []
+    assert "could not find" in result["answer"].lower()
+
+
+def test_answer_rejects_empty_question():
+    with pytest.raises(ValueError, match="enter a question"):
+        rag.answer("   ", "dbms.pdf")
+
+
+def test_answer_translates_ollama_connection_error(monkeypatch):
+    monkeypatch.setattr(
+        rag,
+        "search",
+        lambda q, f: [{"file": "dbms.pdf", "page": 1, "text": "ctx", "distance": 0.1}],
+    )
+
+    class _DownLLM:
+        def __init__(self, **kwargs):
+            pass
+
+        def invoke(self, prompt):
+            raise ConnectionError("Connection refused: localhost:11434")
+
+    monkeypatch.setattr(rag, "ChatOllama", _DownLLM)
+
+    with pytest.raises(RuntimeError, match="(?i)ollama is not running"):
+        rag.answer("What is DBMS?", "dbms.pdf")

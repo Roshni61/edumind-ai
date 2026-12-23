@@ -6,6 +6,7 @@ import streamlit as st
 
 from core.chunker import chunk_pages
 from core.pdf_reader import extract_pages
+from core.rag import answer
 from core.vector_store import add_chunks, list_indexed_pdfs
 
 st.set_page_config(page_title="EduMind AI", layout="wide")
@@ -17,6 +18,7 @@ st.session_state.setdefault("chunks", [])
 st.session_state.setdefault("pdf_key", None)
 st.session_state.setdefault("pdf_name", None)
 st.session_state.setdefault("pdf_error", None)
+st.session_state.setdefault("chat_result", None)
 
 tab_upload, tab_chat, tab_topics, tab_quiz, tab_progress = st.tabs(
     ["Upload", "Chat", "Topics", "Quiz", "Progress"]
@@ -75,8 +77,48 @@ with tab_upload:
             disabled=True,
         )
 
+try:
+    indexed_pdfs = list_indexed_pdfs()
+except Exception as exc:
+    indexed_pdfs = []
+    sidebar_list_error = f"Could not load indexed PDFs: {exc}"
+else:
+    sidebar_list_error = None
+
 with tab_chat:
-    st.write("Coming soon")
+    if not indexed_pdfs:
+        st.info("Upload and index a PDF in the Upload tab to start chatting.")
+    else:
+        selected_pdf = st.selectbox(
+            "Select PDF", options=indexed_pdfs, key="chat_pdf"
+        )
+        question = st.text_input(
+            "Question",
+            placeholder="Ask a question about the selected PDF...",
+            key="chat_question",
+        )
+        if st.button("Ask", key="chat_ask"):
+            if not question.strip():
+                st.warning("Please enter a question.")
+            else:
+                with st.spinner("Generating answer..."):
+                    try:
+                        st.session_state["chat_result"] = answer(
+                            question, selected_pdf
+                        )
+                    except (RuntimeError, ValueError) as exc:
+                        st.session_state["chat_result"] = None
+                        st.error(str(exc))
+
+        chat_result = st.session_state["chat_result"]
+        if chat_result:
+            st.subheader("Answer")
+            st.write(chat_result["answer"])
+            if chat_result["sources"]:
+                st.subheader("Sources")
+                for src in chat_result["sources"]:
+                    st.markdown(f"**Source: {src['file']}, page {src['page']}**")
+                    st.caption(src["snippet"])
 
 with tab_topics:
     st.write("Coming soon")
@@ -89,12 +131,8 @@ with tab_progress:
 
 with st.sidebar:
     st.header("Indexed PDFs")
-    try:
-        indexed_pdfs = list_indexed_pdfs()
-    except Exception as exc:
-        st.error(f"Could not load indexed PDFs: {exc}")
-        indexed_pdfs = []
-
+    if sidebar_list_error:
+        st.error(sidebar_list_error)
     if indexed_pdfs:
         for pdf_name in indexed_pdfs:
             st.write(f"- {pdf_name}")
