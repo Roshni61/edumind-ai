@@ -168,3 +168,35 @@ def test_upload_document_reuses_core_pipeline(client, monkeypatch):
     assert resp.status_code == 200
     assert captured == {"user_id": "user-uuid-123", "count": 1}
     assert resp.json() == {"filename": "dbms.pdf", "pages": 1, "chunks": 1}
+
+
+def test_topics_requires_auth_and_uses_token_user_id(client, monkeypatch):
+    assert client.post("/topics", json={"filename": "dbms.pdf"}).status_code == 401
+
+    captured = {}
+
+    def _fake_topics(filename, user_id=None, refresh=False):
+        captured["args"] = (filename, user_id, refresh)
+        return {
+            "filename": filename,
+            "topics": [
+                {
+                    "title": "Normalization",
+                    "summary": "reduces redundancy",
+                    "pages": "11-14",
+                }
+            ],
+            "cached": True,
+        }
+
+    monkeypatch.setattr(main, "extract_important_topics", _fake_topics)
+
+    resp = client.post(
+        "/topics",
+        headers={"Authorization": "Bearer good-token"},
+        json={"filename": "dbms.pdf", "user_id": "spoofed"},
+    )
+    assert resp.status_code == 200
+    assert captured["args"] == ("dbms.pdf", "user-uuid-123", False)
+    assert resp.json()["cached"] is True
+    assert resp.json()["topics"][0]["title"] == "Normalization"

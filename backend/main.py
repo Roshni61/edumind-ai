@@ -9,6 +9,7 @@ import config
 from core.chunker import chunk_pages
 from core.pdf_reader import extract_pages
 from core.rag import answer
+from core.study import extract_important_topics
 from core.vector_store import _get_supabase_client, add_chunks, list_indexed_pdfs
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -23,6 +24,15 @@ class AskRequest(BaseModel):
 
     question: str
     filename: str | None = None
+
+
+class TopicsRequest(BaseModel):
+    """Payload for ``POST /topics`` (``user_id`` is always derived from the auth token)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    filename: str
+    refresh: bool = False
 
 
 def _http_error_from_runtime(exc: RuntimeError) -> HTTPException:
@@ -162,3 +172,25 @@ def ask_question(
         raise _http_error_from_runtime(exc) from exc
 
     return {"answer": result["answer"], "sources": result["sources"]}
+
+
+@app.post("/topics")
+def get_topics(
+    payload: TopicsRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> dict:
+    """Extract (or return cached) up to 10 important topics with page numbers."""
+    try:
+        return extract_important_topics(
+            payload.filename, user_id=user_id, refresh=payload.refresh
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        code = (
+            status.HTTP_404_NOT_FOUND
+            if "not found" in msg.lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=msg) from exc
+    except RuntimeError as exc:
+        raise _http_error_from_runtime(exc) from exc

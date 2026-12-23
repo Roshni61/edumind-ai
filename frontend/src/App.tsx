@@ -4,7 +4,9 @@ import { AuthForm } from "./components/AuthForm";
 import {
   askQuestion,
   fetchDocuments,
+  fetchTopics,
   type SourceCitation,
+  type TopicItem,
   uploadDocument,
 } from "./lib/api";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
@@ -29,6 +31,13 @@ interface ChatMessage {
   sources?: SourceCitation[];
 }
 
+function formatPagesLabel(pages: string): string {
+  const trimmed = pages.trim();
+  if (!trimmed) return "";
+  const isPlural = trimmed.includes("-") || trimmed.includes(",");
+  return isPlural ? `pages ${trimmed}` : `page ${trimmed}`;
+}
+
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -43,10 +52,17 @@ export function App() {
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [language, setLanguage] = useState<string>("English");
+  const [activeView, setActiveView] = useState<"chat" | "topics">("chat");
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+
+  const [topicsByDoc, setTopicsByDoc] = useState<
+    Record<string, { topics: TopicItem[]; cached: boolean }>
+  >({});
+  const [topicsLoading, setTopicsLoading] = useState(false);
+  const [topicsError, setTopicsError] = useState<string | null>(null);
 
   const [slowServer, setSlowServer] = useState(false);
 
@@ -101,8 +117,35 @@ export function App() {
       setDocuments([]);
       setSelectedDoc(null);
       setMessages([]);
+      setTopicsByDoc({});
     }
   }, [session?.access_token, loadDocuments]);
+
+  async function handleLoadTopics(refresh = false) {
+    if (!selectedDoc || !session?.access_token) return;
+    setTopicsLoading(true);
+    setTopicsError(null);
+    setSlowServer(false);
+    try {
+      const response = await fetchTopics(
+        session.access_token,
+        selectedDoc,
+        refresh,
+        () => setSlowServer(true)
+      );
+      setTopicsByDoc((prev) => ({
+        ...prev,
+        [selectedDoc]: { topics: response.topics, cached: response.cached },
+      }));
+    } catch (err) {
+      setTopicsError(
+        err instanceof Error ? err.message : "Failed to extract topics."
+      );
+    } finally {
+      setTopicsLoading(false);
+      setSlowServer(false);
+    }
+  }
 
   async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -365,96 +408,226 @@ export function App() {
         </aside>
 
         <main className="flex min-h-[520px] flex-col rounded-xl border border-slate-200 bg-white shadow-sm">
-          <div className="flex-1 space-y-4 overflow-y-auto p-5">
-            {messages.length === 0 && (
-              <div className="flex h-full flex-col items-center justify-center py-16 text-center">
-                <p className="text-base font-medium text-slate-700">
-                  Ask a question about your PDF
-                </p>
-                <p className="mt-1 max-w-sm text-sm text-slate-500">
-                  Upload a PDF on the left, select it, and ask something like
-                  &ldquo;What is 2NF?&rdquo; to get a cited answer.
-                </p>
-              </div>
-            )}
+          <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-2.5">
+            <button
+              type="button"
+              onClick={() => setActiveView("chat")}
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                activeView === "chat"
+                  ? "bg-indigo-600 text-white"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView("topics")}
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                activeView === "topics"
+                  ? "bg-indigo-600 text-white"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              Topics
+            </button>
+          </div>
 
-            {messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${
-                  msg.role === "user" ? "items-end" : "items-start"
-                }`}
-              >
-                <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
-                    msg.role === "user"
-                      ? "bg-indigo-600 text-white"
-                      : "bg-slate-100 text-slate-900"
-                  }`}
-                >
-                  {msg.content}
-                </div>
-
-                {msg.sources && msg.sources.length > 0 && (
-                  <div className="mt-2 w-full max-w-[85%] space-y-1.5">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Sources
+          {activeView === "chat" ? (
+            <>
+              <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                {messages.length === 0 && (
+                  <div className="flex h-full flex-col items-center justify-center py-16 text-center">
+                    <p className="text-base font-medium text-slate-700">
+                      Ask a question about your PDF
                     </p>
-                    {msg.sources.map((src, index) => (
-                      <div
-                        key={`${msg.id}-src-${index}`}
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"
-                      >
-                        <p className="font-semibold text-slate-900">
-                          Source: {src.file}, page {src.page}
+                    <p className="mt-1 max-w-sm text-sm text-slate-500">
+                      Upload a PDF on the left, select it, and ask something like
+                      &ldquo;What is 2NF?&rdquo; to get a cited answer.
+                    </p>
+                  </div>
+                )}
+
+                {messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${
+                      msg.role === "user" ? "items-end" : "items-start"
+                    }`}
+                  >
+                    <div
+                      className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                        msg.role === "user"
+                          ? "bg-indigo-600 text-white"
+                          : "bg-slate-100 text-slate-900"
+                      }`}
+                    >
+                      {msg.content}
+                    </div>
+
+                    {msg.sources && msg.sources.length > 0 && (
+                      <div className="mt-2 w-full max-w-[85%] space-y-1.5">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          Sources
                         </p>
-                        <p className="mt-0.5 text-slate-500">{src.snippet}</p>
+                        {msg.sources.map((src, index) => (
+                          <div
+                            key={`${msg.id}-src-${index}`}
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"
+                          >
+                            <p className="font-semibold text-slate-900">
+                              Source: {src.file}, page {src.page}
+                            </p>
+                            <p className="mt-0.5 text-slate-500">
+                              {src.snippet}
+                            </p>
+                          </div>
+                        ))}
                       </div>
-                    ))}
+                    )}
+                  </div>
+                ))}
+
+                {asking && (
+                  <div className="flex items-start">
+                    <div className="rounded-2xl bg-slate-100 px-4 py-3 text-sm text-slate-600">
+                      Thinking...
+                    </div>
+                  </div>
+                )}
+
+                {askError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    {askError}
                   </div>
                 )}
               </div>
-            ))}
 
-            {asking && (
-              <div className="flex items-start">
-                <div className="rounded-2xl bg-slate-100 px-4 py-3 text-sm text-slate-600">
-                  Thinking...
+              <form
+                onSubmit={(e) => void handleAsk(e)}
+                className="flex items-center gap-2 border-t border-slate-200 p-4"
+              >
+                <input
+                  type="text"
+                  value={question}
+                  onChange={(e) => setQuestion(e.target.value)}
+                  disabled={asking || documents.length === 0}
+                  placeholder={
+                    documents.length === 0
+                      ? "Upload a PDF first to ask questions..."
+                      : `Ask about ${selectedDoc ?? "your PDF"}...`
+                  }
+                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100"
+                />
+                <button
+                  type="submit"
+                  disabled={asking || !question.trim() || documents.length === 0}
+                  className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Ask
+                </button>
+              </form>
+            </>
+          ) : (
+            <div className="flex-1 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Important Topics
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {selectedDoc
+                      ? `Up to 10 key topics from ${selectedDoc}`
+                      : "Select or upload a PDF to extract topics"}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {selectedDoc && topicsByDoc[selectedDoc]?.cached && (
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+                      Cached
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!selectedDoc || topicsLoading}
+                    onClick={() => void handleLoadTopics(false)}
+                    className="rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {topicsLoading ? "Extracting..." : "Extract topics"}
+                  </button>
+                  {selectedDoc && topicsByDoc[selectedDoc] && (
+                    <button
+                      type="button"
+                      disabled={topicsLoading}
+                      onClick={() => void handleLoadTopics(true)}
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+                    >
+                      Refresh
+                    </button>
+                  )}
                 </div>
               </div>
-            )}
 
-            {askError && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-                {askError}
-              </div>
-            )}
-          </div>
+              {topicsError && (
+                <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                  {topicsError}
+                </div>
+              )}
 
-          <form
-            onSubmit={(e) => void handleAsk(e)}
-            className="flex items-center gap-2 border-t border-slate-200 p-4"
-          >
-            <input
-              type="text"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              disabled={asking || documents.length === 0}
-              placeholder={
-                documents.length === 0
-                  ? "Upload a PDF first to ask questions..."
-                  : `Ask about ${selectedDoc ?? "your PDF"}...`
-              }
-              className="flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100"
-            />
-            <button
-              type="submit"
-              disabled={asking || !question.trim() || documents.length === 0}
-              className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              Ask
-            </button>
-          </form>
+              {topicsLoading && (
+                <p className="mt-6 text-sm text-slate-500">
+                  Analyzing document and extracting key topics...
+                </p>
+              )}
+
+              {!topicsLoading &&
+                selectedDoc &&
+                topicsByDoc[selectedDoc] &&
+                topicsByDoc[selectedDoc].topics.length === 0 && (
+                  <p className="mt-6 text-sm text-slate-500">
+                    No topics were found in this document.
+                  </p>
+                )}
+
+              {!topicsLoading &&
+                selectedDoc &&
+                topicsByDoc[selectedDoc] &&
+                topicsByDoc[selectedDoc].topics.length > 0 && (
+                  <ol className="mt-5 space-y-2.5">
+                    {topicsByDoc[selectedDoc].topics.map((topic, idx) => {
+                      const pagesLabel = formatPagesLabel(topic.pages);
+                      return (
+                        <li
+                          key={`${topic.title}-${idx}`}
+                          className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800"
+                        >
+                          <span className="font-semibold text-slate-900">
+                            {topic.title}
+                          </span>
+                          {topic.summary ? `: ${topic.summary}` : ""}
+                          {pagesLabel ? (
+                            <span className="ml-1.5 text-slate-500">
+                              ({pagesLabel})
+                            </span>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+
+              {!topicsLoading &&
+                selectedDoc &&
+                !topicsByDoc[selectedDoc] &&
+                !topicsError && (
+                  <div className="mt-12 text-center text-sm text-slate-500">
+                    Click <span className="font-medium">Extract topics</span> to
+                    generate a cached study outline for {selectedDoc}.
+                  </div>
+                )}
+            </div>
+          )}
         </main>
       </div>
     </div>

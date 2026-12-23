@@ -63,6 +63,36 @@ create policy "Users manage own chunks"
         )
     );
 
+create table if not exists document_topics (
+    id uuid primary key default gen_random_uuid(),
+    document_id uuid not null unique references documents(id) on delete cascade,
+    topics jsonb not null,
+    created_at timestamptz not null default now()
+);
+
+alter table document_topics enable row level security;
+
+drop policy if exists "Users manage own document topics" on document_topics;
+create policy "Users manage own document topics"
+    on document_topics
+    for all
+    using (
+        exists (
+            select 1
+            from documents d
+            where d.id = document_topics.document_id
+              and d.user_id = auth.uid()
+        )
+    )
+    with check (
+        exists (
+            select 1
+            from documents d
+            where d.id = document_topics.document_id
+              and d.user_id = auth.uid()
+        )
+    );
+
 -- Similarity search using cosine distance (<=>), scoped by user and optional document.
 create or replace function match_chunks(
     query_embedding vector(768),

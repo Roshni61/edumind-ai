@@ -289,3 +289,79 @@ def list_indexed_pdfs(user_id: str | None = None) -> list[str]:
         if row and row.get("filename")
     }
     return sorted(filenames)
+
+
+def get_document_id_and_chunks(
+    filename: str, user_id: str | None = None
+) -> tuple[str | None, list[dict]]:
+    """Return ``(document_id, chunks)`` ordered by page for a user's document."""
+    uid = _get_user_id(user_id)
+    try:
+        client = _get_supabase_client()
+        doc_resp = (
+            client.table("documents")
+            .select("id")
+            .eq("user_id", uid)
+            .eq("filename", filename)
+            .order("created_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+        if not doc_resp.data:
+            return None, []
+        document_id = str(doc_resp.data[0]["id"])
+
+        chunk_resp = (
+            client.table("chunks")
+            .select("page,text")
+            .eq("document_id", document_id)
+            .order("page", desc=False)
+            .execute()
+        )
+    except (RuntimeError, ValueError):
+        raise
+    except Exception as exc:
+        raise _raise_friendly_error(exc) from exc
+
+    chunks = [
+        {"page": int(row["page"]), "text": str(row["text"])}
+        for row in (chunk_resp.data or [])
+        if row and row.get("text")
+    ]
+    return document_id, chunks
+
+
+def get_cached_topics(document_id: str) -> list[dict] | None:
+    """Fetch cached topics for a document from Supabase, or ``None`` if absent."""
+    try:
+        client = _get_supabase_client()
+        resp = (
+            client.table("document_topics")
+            .select("topics")
+            .eq("document_id", document_id)
+            .limit(1)
+            .execute()
+        )
+    except (RuntimeError, ValueError):
+        raise
+    except Exception as exc:
+        raise _raise_friendly_error(exc) from exc
+
+    if not resp.data:
+        return None
+    topics = resp.data[0].get("topics")
+    return topics if isinstance(topics, list) else None
+
+
+def save_cached_topics(document_id: str, topics: list[dict]) -> None:
+    """Persist extracted topics for a document in Supabase cache."""
+    try:
+        client = _get_supabase_client()
+        client.table("document_topics").upsert(
+            {"document_id": document_id, "topics": topics},
+            on_conflict="document_id",
+        ).execute()
+    except (RuntimeError, ValueError):
+        raise
+    except Exception as exc:
+        raise _raise_friendly_error(exc) from exc

@@ -15,6 +15,18 @@ export interface UploadResponse {
   chunks: number;
 }
 
+export interface TopicItem {
+  title: string;
+  summary: string;
+  pages: string;
+}
+
+export interface TopicsResponse {
+  filename: string;
+  topics: TopicItem[];
+  cached: boolean;
+}
+
 interface RequestOptions {
   method?: "GET" | "POST";
   token?: string;
@@ -133,6 +145,21 @@ export function askQuestion(
     token,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ question, filename, language }),
+    onSlowServer,
+  });
+}
+
+export function fetchTopics(
+  token: string,
+  filename: string,
+  refresh = false,
+  onSlowServer?: () => void
+): Promise<TopicsResponse> {
+  return apiRequest<TopicsResponse>("/topics", {
+    method: "POST",
+    token,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename, refresh }),
     onSlowServer,
   });
 }
