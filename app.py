@@ -1,17 +1,58 @@
 """EduMind AI Streamlit application."""
 
+import hashlib
+
 import streamlit as st
+
+from core.pdf_reader import extract_pages
 
 st.set_page_config(page_title="EduMind AI", layout="wide")
 
 st.title("EduMind AI")
+
+st.session_state.setdefault("pages", [])
+st.session_state.setdefault("pdf_key", None)
+st.session_state.setdefault("pdf_name", None)
+st.session_state.setdefault("pdf_error", None)
 
 tab_upload, tab_chat, tab_topics, tab_quiz, tab_progress = st.tabs(
     ["Upload", "Chat", "Topics", "Quiz", "Progress"]
 )
 
 with tab_upload:
-    st.write("Coming soon")
+    uploaded_file = st.file_uploader("Upload a PDF", type=["pdf"])
+
+    if uploaded_file is not None:
+        file_bytes = uploaded_file.getvalue()
+        file_key = (uploaded_file.name, hashlib.sha256(file_bytes).hexdigest())
+
+        if file_key != st.session_state["pdf_key"]:
+            st.session_state["pdf_key"] = file_key
+            st.session_state["pdf_name"] = uploaded_file.name
+            try:
+                st.session_state["pages"] = extract_pages(file_bytes, uploaded_file.name)
+                st.session_state["pdf_error"] = None
+            except ValueError as exc:
+                st.session_state["pages"] = []
+                st.session_state["pdf_error"] = str(exc)
+
+    if st.session_state["pdf_error"]:
+        st.error(st.session_state["pdf_error"])
+
+    pages = st.session_state["pages"]
+    if pages:
+        page_count = len(pages)
+        page_label = "1 page" if page_count == 1 else f"{page_count} pages"
+        st.success(f"Loaded **{st.session_state['pdf_name']}** — {page_label}")
+
+        page_map = {entry["page"]: entry["text"] for entry in pages}
+        selected_page = st.selectbox("Preview page", options=list(page_map.keys()))
+        st.text_area(
+            f"Page {selected_page}",
+            value=page_map[selected_page],
+            height=400,
+            disabled=True,
+        )
 
 with tab_chat:
     st.write("Coming soon")
