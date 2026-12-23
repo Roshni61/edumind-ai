@@ -1,0 +1,138 @@
+export interface SourceCitation {
+  file: string;
+  page: number;
+  snippet: string;
+}
+
+export interface AskResponse {
+  answer: string;
+  sources: SourceCitation[];
+}
+
+export interface UploadResponse {
+  filename: string;
+  pages: number;
+  chunks: number;
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST";
+  token?: string;
+  body?: BodyInit;
+  headers?: Record<string, string>;
+  onSlowServer?: () => void;
+  timeoutMs?: number;
+}
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL ?? "http://localhost:8000")
+  .trim()
+  .replace(/\/+$/, "");
+
+const SLOW_SERVER_MS = 4000;
+const DEFAULT_TIMEOUT_MS = 90000;
+
+async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {}
+): Promise<T> {
+  const {
+    method = "GET",
+    token,
+    body,
+    headers = {},
+    onSlowServer,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = options;
+
+  const controller = new AbortController();
+  const timeoutTimer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const slowTimer = window.setTimeout(() => {
+    onSlowServer?.();
+  }, SLOW_SERVER_MS);
+
+  const mergedHeaders: Record<string, string> = { ...headers };
+  if (token) {
+    mergedHeaders.Authorization = `Bearer ${token}`;
+  }
+
+  try {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers: mergedHeaders,
+      body,
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let detail = `Request failed (${response.status})`;
+      try {
+        const errorJson = (await response.json()) as { detail?: string };
+        if (errorJson.detail) {
+          detail = errorJson.detail;
+        }
+      } catch {
+        // Use fallback status text if body is not JSON.
+      }
+      throw new Error(detail);
+    }
+
+    return (await response.json()) as T;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(
+        "The server took too long to respond. Please try again in a moment."
+      );
+    }
+    if (err instanceof TypeError) {
+      throw new Error(
+        `Could not reach the API at ${API_BASE_URL}. Make sure the backend is running.`
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutTimer);
+    window.clearTimeout(slowTimer);
+  }
+}
+
+export function fetchDocuments(
+  token: string,
+  onSlowServer?: () => void
+): Promise<{ documents: string[] }> {
+  return apiRequest<{ documents: string[] }>("/documents", {
+    method: "GET",
+    token,
+    onSlowServer,
+  });
+}
+
+export function uploadDocument(
+  token: string,
+  file: File,
+  onSlowServer?: () => void
+): Promise<UploadResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return apiRequest<UploadResponse>("/documents", {
+    method: "POST",
+    token,
+    body: formData,
+    onSlowServer,
+  });
+}
+
+export function askQuestion(
+  token: string,
+  question: string,
+  filename: string | null,
+  language: string,
+  onSlowServer?: () => void
+): Promise<AskResponse> {
+  return apiRequest<AskResponse>("/ask", {
+    method: "POST",
+    token,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question, filename, language }),
+    onSlowServer,
+  });
+}
