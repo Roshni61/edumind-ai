@@ -34,6 +34,13 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 GEMINI_EMBED_MODEL = "gemini-embedding-2"
 GEMINI_EMBED_DIMENSIONS = 768
 
+# Supabase settings (backend only — never expose the service key to clients)
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+TEST_USER_ID = os.getenv(
+    "TEST_USER_ID", "00000000-0000-0000-0000-000000000001"
+).strip()
+
 # Chunking and retrieval settings
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150

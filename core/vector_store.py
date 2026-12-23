@@ -1,19 +1,15 @@
-"""Vector store management for storing and querying document embeddings."""
+"""Vector store management backed by Supabase pgvector."""
 
-from pathlib import Path
+import hashlib
+from collections import defaultdict
 
-import chromadb
 from google import genai
 from google.genai import types as genai_types
-from langchain_chroma import Chroma
-from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_ollama import OllamaEmbeddings
+from supabase import Client, create_client
 
 import config
-
-CHROMA_DIR = Path(__file__).resolve().parent.parent / "data" / "chroma"
-COLLECTION_METADATA = {"hnsw:space": "cosine"}
 
 _RATE_LIMIT_HINTS = (
     "429",
@@ -39,18 +35,6 @@ _CONNECTION_HINTS = (
     "11434",
     "actively refused",
 )
-
-
-def get_collection_name() -> str:
-    """Return a provider-specific Chroma collection name to prevent mixing incompatible vectors."""
-    provider = config.LLM_PROVIDER
-    if provider == "gemini":
-        return f"edumind_docs_gemini_{config.GEMINI_EMBED_DIMENSIONS}"
-    if provider == "ollama":
-        return "edumind_docs_ollama"
-    raise ValueError(
-        f"Unsupported LLM_PROVIDER: '{provider}'. Use 'ollama' or 'gemini'."
-    )
 
 
 class GeminiEmbedding2(Embeddings):
@@ -89,7 +73,7 @@ class GeminiEmbedding2(Embeddings):
 
 
 def _raise_friendly_error(exc: Exception) -> RuntimeError:
-    """Translate common Ollama and Gemini errors into clear user-facing messages."""
+    """Translate common Ollama, Gemini, and Supabase errors into clear messages."""
     message = str(exc).lower()
     if any(h in message for h in _RATE_LIMIT_HINTS):
         return RuntimeError(
@@ -129,49 +113,91 @@ def _get_embeddings() -> Embeddings:
     )
 
 
-def _get_vector_store() -> Chroma:
-    """Create a persistent Chroma vector store backed by the active embedding provider."""
-    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
-    return Chroma(
-        collection_name=get_collection_name(),
-        embedding_function=_get_embeddings(),
-        persist_directory=str(CHROMA_DIR),
-        collection_metadata=COLLECTION_METADATA,
-    )
+def _get_supabase_client() -> Client:
+    """Create a backend Supabase client using the service role key."""
+    if not config.SUPABASE_URL or not config.SUPABASE_SERVICE_KEY:
+        raise RuntimeError(
+            "SUPABASE_URL and SUPABASE_SERVICE_KEY must be set in your environment or .env file."
+        )
+    return create_client(config.SUPABASE_URL, config.SUPABASE_SERVICE_KEY)
 
 
-def rebuild_collection() -> str:
-    """Delete and reset the active provider's Chroma collection cleanly."""
-    collection_name = get_collection_name()
-    if CHROMA_DIR.exists():
-        client = chromadb.PersistentClient(path=str(CHROMA_DIR))
-        existing = {col.name for col in client.list_collections()}
-        if collection_name in existing:
-            client.delete_collection(name=collection_name)
-    return collection_name
+def _get_user_id(user_id: str | None = None) -> str:
+    """Return the active user ID, falling back to the fixed test user until login is added."""
+    return (user_id or config.TEST_USER_ID).strip()
 
 
-def add_chunks(chunks: list[dict]) -> int:
-    """Embed and upsert document chunks into Chroma using deterministic chunk IDs.
+def _extract_content_hash(chunks: list[dict]) -> str:
+    """Extract the deterministic file content hash from chunk IDs, or compute one."""
+    first_id = str(chunks[0].get("id", ""))
+    parts = first_id.rsplit("_", 2)
+    if len(parts) == 3 and parts[0]:
+        return parts[0]
 
-    Re-uploading the same chunks replaces existing entries with matching IDs
-    instead of creating duplicates.
-    """
+    digest = hashlib.sha256()
+    for chunk in sorted(chunks, key=lambda item: (item["page"], item["id"])):
+        digest.update(f"{chunk['page']}\0{chunk['text']}\n".encode("utf-8"))
+    return digest.hexdigest()[:16]
+
+
+def _validate_dimension(vector: list[float]) -> None:
+    """Ensure embedding dimensionality matches Supabase ``vector(768)``."""
+    expected = config.GEMINI_EMBED_DIMENSIONS
+    if len(vector) != expected:
+        raise RuntimeError(
+            f"Expected {expected}-dimensional embeddings for Supabase pgvector, "
+            f"got {len(vector)}. Set LLM_PROVIDER=gemini to use {config.GEMINI_EMBED_MODEL}."
+        )
+
+
+def add_chunks(chunks: list[dict], user_id: str | None = None) -> int:
+    """Embed and upsert document chunks into Supabase without creating duplicates per user."""
     if not chunks:
         return 0
 
-    documents = [
-        Document(
-            page_content=chunk["text"],
-            metadata={"file": chunk["file"], "page": chunk["page"]},
-        )
-        for chunk in chunks
-    ]
-    ids = [chunk["id"] for chunk in chunks]
+    uid = _get_user_id(user_id)
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for chunk in chunks:
+        grouped[chunk["file"]].append(chunk)
 
     try:
-        store = _get_vector_store()
-        store.add_documents(documents=documents, ids=ids)
+        client = _get_supabase_client()
+        embedder = _get_embeddings()
+
+        for filename, file_chunks in grouped.items():
+            content_hash = _extract_content_hash(file_chunks)
+            doc_resp = (
+                client.table("documents")
+                .upsert(
+                    {
+                        "user_id": uid,
+                        "filename": filename,
+                        "content_hash": content_hash,
+                    },
+                    on_conflict="user_id,content_hash",
+                )
+                .execute()
+            )
+            document_id = doc_resp.data[0]["id"]
+
+            texts = [c["text"] for c in file_chunks]
+            vectors = embedder.embed_documents(texts)
+            rows = []
+            for chunk, vector in zip(file_chunks, vectors):
+                _validate_dimension(vector)
+                rows.append(
+                    {
+                        "document_id": document_id,
+                        "chunk_id": chunk["id"],
+                        "page": chunk["page"],
+                        "text": chunk["text"],
+                        "embedding": vector,
+                    }
+                )
+
+            client.table("chunks").upsert(
+                rows, on_conflict="document_id,chunk_id"
+            ).execute()
     except (RuntimeError, ValueError):
         raise
     except Exception as exc:
@@ -181,19 +207,49 @@ def add_chunks(chunks: list[dict]) -> int:
 
 
 def search(
-    question: str, filename: str | None = None, k: int | None = None
+    question: str,
+    filename: str | None = None,
+    k: int | None = None,
+    user_id: str | None = None,
 ) -> list[dict]:
-    """Search indexed chunks by cosine distance, optionally scoped to a file.
+    """Search indexed chunks via Supabase ``match_chunks`` RPC using cosine distance.
 
     Returns a list of dicts with keys ``text``, ``page``, ``file``, and ``distance``.
     """
+    uid = _get_user_id(user_id)
     top_k = config.TOP_K if k is None else k
-    filter_arg = {"file": filename} if filename else None
+
     try:
-        store = _get_vector_store()
-        results = store.similarity_search_with_score(
-            question, k=top_k, filter=filter_arg
-        )
+        client = _get_supabase_client()
+
+        document_id = None
+        if filename:
+            doc_resp = (
+                client.table("documents")
+                .select("id")
+                .eq("user_id", uid)
+                .eq("filename", filename)
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            if not doc_resp.data:
+                return []
+            document_id = doc_resp.data[0]["id"]
+
+        embedder = _get_embeddings()
+        query_vector = embedder.embed_query(question)
+        _validate_dimension(query_vector)
+
+        rpc_resp = client.rpc(
+            "match_chunks",
+            {
+                "query_embedding": query_vector,
+                "match_count": top_k,
+                "p_user_id": uid,
+                "p_document_id": document_id,
+            },
+        ).execute()
     except (RuntimeError, ValueError):
         raise
     except Exception as exc:
@@ -201,31 +257,35 @@ def search(
 
     return [
         {
-            "text": doc.page_content,
-            "page": doc.metadata.get("page"),
-            "file": doc.metadata.get("file"),
-            "distance": float(score),
+            "text": row["text"],
+            "page": row["page"],
+            "file": row["file"],
+            "distance": float(row["distance"]),
         }
-        for doc, score in results
+        for row in (rpc_resp.data or [])
     ]
 
 
-def list_indexed_pdfs() -> list[str]:
-    """Return sorted unique filenames in the active collection without calling any model API."""
-    if not CHROMA_DIR.exists():
+def list_indexed_pdfs(user_id: str | None = None) -> list[str]:
+    """Return sorted unique filenames indexed for the active user in Supabase."""
+    if not config.SUPABASE_URL or not config.SUPABASE_SERVICE_KEY:
         return []
 
-    collection_name = get_collection_name()
-    client = chromadb.PersistentClient(path=str(CHROMA_DIR))
-    existing = {col.name for col in client.list_collections()}
-    if collection_name not in existing:
-        return []
+    uid = _get_user_id(user_id)
+    try:
+        client = _get_supabase_client()
+        resp = (
+            client.table("documents")
+            .select("filename")
+            .eq("user_id", uid)
+            .execute()
+        )
+    except Exception as exc:
+        raise _raise_friendly_error(exc) from exc
 
-    collection = client.get_collection(name=collection_name)
-    data = collection.get(include=["metadatas"])
     filenames = {
-        meta["file"]
-        for meta in (data.get("metadatas") or [])
-        if meta and meta.get("file")
+        row["filename"]
+        for row in (resp.data or [])
+        if row and row.get("filename")
     }
     return sorted(filenames)
