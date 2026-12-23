@@ -6,6 +6,7 @@ import streamlit as st
 
 from core.chunker import chunk_pages
 from core.pdf_reader import extract_pages
+from core.vector_store import add_chunks, list_indexed_pdfs
 
 st.set_page_config(page_title="EduMind AI", layout="wide")
 
@@ -55,6 +56,16 @@ with tab_upload:
             f"Loaded **{st.session_state['pdf_name']}** — {page_label}, {chunk_label}"
         )
 
+        if st.button("Index PDF"):
+            with st.spinner("Indexing PDF..."):
+                try:
+                    indexed_count = add_chunks(chunks)
+                    st.success(
+                        f"Indexed {indexed_count} chunks from **{st.session_state['pdf_name']}**."
+                    )
+                except RuntimeError as exc:
+                    st.error(str(exc))
+
         page_map = {entry["page"]: entry["text"] for entry in pages}
         selected_page = st.selectbox("Preview page", options=list(page_map.keys()))
         st.text_area(
@@ -75,3 +86,17 @@ with tab_quiz:
 
 with tab_progress:
     st.write("Coming soon")
+
+with st.sidebar:
+    st.header("Indexed PDFs")
+    try:
+        indexed_pdfs = list_indexed_pdfs()
+    except Exception as exc:
+        st.error(f"Could not load indexed PDFs: {exc}")
+        indexed_pdfs = []
+
+    if indexed_pdfs:
+        for pdf_name in indexed_pdfs:
+            st.write(f"- {pdf_name}")
+    else:
+        st.caption("No PDFs indexed yet.")
