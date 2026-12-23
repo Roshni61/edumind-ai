@@ -365,3 +365,34 @@ def save_cached_topics(document_id: str, topics: list[dict]) -> None:
         raise
     except Exception as exc:
         raise _raise_friendly_error(exc) from exc
+
+
+def save_quiz(
+    user_id: str | None,
+    document_id: str | None,
+    topic: str,
+    questions: list[dict],
+) -> str:
+    """Persist generated quiz questions (including correct answers) in Supabase."""
+    uid = _get_user_id(user_id)
+    try:
+        client = _get_supabase_client()
+        resp = (
+            client.table("quizzes")
+            .insert(
+                {
+                    "user_id": uid,
+                    "document_id": document_id,
+                    "topic": topic,
+                    "question_count": len(questions),
+                    "questions": questions,
+                }
+            )
+            .execute()
+        )
+    except (RuntimeError, ValueError):
+        raise
+    except Exception as exc:
+        raise _raise_friendly_error(exc) from exc
+
+    return str(resp.data[0]["id"])

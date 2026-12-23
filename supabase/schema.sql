@@ -93,6 +93,22 @@ create policy "Users manage own document topics"
         )
     );
 
+-- Quiz storage: correct answers live server-side only (no client SELECT policy).
+create table if not exists quizzes (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null,
+    document_id uuid references documents(id) on delete cascade,
+    topic text not null,
+    question_count integer not null check (question_count in (5, 10)),
+    questions jsonb not null,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_quizzes_user_id
+    on quizzes (user_id, created_at desc);
+
+alter table quizzes enable row level security;
+
 -- Similarity search using cosine distance (<=>), scoped by user and optional document.
 create or replace function match_chunks(
     query_embedding vector(768),

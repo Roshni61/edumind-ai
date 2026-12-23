@@ -3,15 +3,19 @@
 import json
 import re
 
+import config
 from core.rag import _get_llm, _raise_llm_error
 from core.vector_store import (
     get_cached_topics,
     get_document_id_and_chunks,
     save_cached_topics,
+    save_quiz,
+    search,
 )
 
 MAX_TOPICS = 10
 BATCH_CHAR_LIMIT = 12000
+ALLOWED_QUIZ_COUNTS = (5, 10)
 
 _BATCH_PROMPT = """Extract the most important study topics from the document excerpt below.
 Use ONLY the provided content and exact page numbers shown as [Page N].
@@ -176,3 +180,159 @@ def extract_important_topics(
 
     save_cached_topics(document_id, topics)
     return {"filename": filename, "topics": topics, "cached": False}
+
+
+_QUIZ_PROMPT = """Create exactly {count} multiple-choice questions on the topic "{topic}" using ONLY the context below.
+Return ONLY a valid JSON array (no markdown commentary) of exactly {count} objects with keys:
+- "question": clear question string
+- "options": array of exactly 4 distinct answer strings
+- "correct_index": integer 0, 1, 2, or 3 indicating the single correct option
+- "explanation": concise one-sentence explanation grounded in the context
+
+Context:
+{context}
+
+JSON:"""
+
+_QUIZ_RETRY_PROMPT = """Your previous response failed validation: {error}
+Try again and return ONLY a valid JSON array of EXACTLY {count} MCQ objects for topic "{topic}".
+Each object MUST have: "question" (non-empty string), "options" (array of exactly 4 non-empty strings), "correct_index" (integer 0-3), and "explanation" (string).
+
+Context:
+{context}
+
+JSON:"""
+
+
+def _validate_quiz_json(raw: str, expected_count: int) -> list[dict]:
+    """Parse and strictly validate generated MCQ JSON."""
+    cleaned = raw.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+
+    start = cleaned.find("[")
+    end = cleaned.rfind("]")
+    if start == -1 or end == -1 or end < start:
+        raise ValueError("Quiz response did not contain a JSON array.")
+
+    try:
+        parsed = json.loads(cleaned[start : end + 1])
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Quiz response contained invalid JSON: {exc}") from exc
+
+    if not isinstance(parsed, list):
+        raise ValueError("Quiz response must be a JSON array.")
+    if len(parsed) != expected_count:
+        raise ValueError(
+            f"Expected exactly {expected_count} questions, got {len(parsed)}."
+        )
+
+    validated: list[dict] = []
+    for idx, item in enumerate(parsed, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"Question {idx} must be a JSON object.")
+
+        question = item.get("question")
+        options = item.get("options")
+        correct_index = item.get("correct_index")
+        explanation = item.get("explanation", "")
+
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError(f"Question {idx} is missing question text.")
+        if (
+            not isinstance(options, list)
+            or len(options) != 4
+            or any(not isinstance(opt, str) or not opt.strip() for opt in options)
+        ):
+            raise ValueError(f"Question {idx} must have exactly 4 non-empty options.")
+        if (
+            isinstance(correct_index, bool)
+            or not isinstance(correct_index, int)
+            or correct_index not in (0, 1, 2, 3)
+        ):
+            raise ValueError(
+                f"Question {idx} must have correct_index as an integer from 0 to 3."
+            )
+
+        validated.append(
+            {
+                "id": f"q{idx}",
+                "question": question.strip(),
+                "options": [opt.strip() for opt in options],
+                "correct_index": correct_index,
+                "explanation": str(explanation or "").strip(),
+            }
+        )
+
+    return validated
+
+
+def generate_quiz(
+    topic: str,
+    count: int,
+    filename: str | None = None,
+    user_id: str | None = None,
+) -> dict:
+    """Generate 5 or 10 MCQs (retrying once on invalid JSON) and store answers server-side.
+
+    Returns questions WITHOUT ``correct_index`` or ``explanation`` so correct
+    answers are never sent to the browser before submission.
+    """
+    topic = topic.strip()
+    if not topic:
+        raise ValueError("Please enter a topic.")
+    if count not in ALLOWED_QUIZ_COUNTS:
+        raise ValueError("Quiz count must be 5 or 10.")
+
+    chunks = search(topic, filename, k=max(config.TOP_K, 6), user_id=user_id)
+    if not chunks:
+        raise ValueError("No matching content found for that topic.")
+
+    context = "\n\n---\n\n".join(
+        f"[Page {chunk['page']}]\n{chunk['text']}" for chunk in chunks
+    )
+
+    last_error: ValueError | None = None
+    validated: list[dict] | None = None
+    for attempt in range(2):
+        if attempt == 0:
+            prompt = _QUIZ_PROMPT.format(count=count, topic=topic, context=context)
+        else:
+            prompt = _QUIZ_RETRY_PROMPT.format(
+                error=last_error, count=count, topic=topic, context=context
+            )
+        raw = _invoke_llm(prompt)
+        try:
+            validated = _validate_quiz_json(raw, count)
+            break
+        except ValueError as exc:
+            last_error = exc
+
+    if validated is None:
+        raise ValueError(f"Failed to generate a valid quiz after retry: {last_error}")
+
+    document_id = None
+    if filename:
+        document_id, _ = get_document_id_and_chunks(filename, user_id=user_id)
+
+    quiz_id = save_quiz(
+        user_id=user_id,
+        document_id=document_id,
+        topic=topic,
+        questions=validated,
+    )
+
+    public_questions = [
+        {
+            "id": q["id"],
+            "question": q["question"],
+            "options": q["options"],
+        }
+        for q in validated
+    ]
+    return {
+        "quiz_id": quiz_id,
+        "topic": topic,
+        "count": count,
+        "questions": public_questions,
+    }

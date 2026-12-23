@@ -200,3 +200,54 @@ def test_topics_requires_auth_and_uses_token_user_id(client, monkeypatch):
     assert captured["args"] == ("dbms.pdf", "user-uuid-123", False)
     assert resp.json()["cached"] is True
     assert resp.json()["topics"][0]["title"] == "Normalization"
+
+
+def test_quiz_requires_auth_validates_count_and_hides_answers(client, monkeypatch):
+    assert (
+        client.post("/quiz", json={"topic": "Normalization", "count": 5}).status_code
+        == 401
+    )
+
+    bad_count = client.post(
+        "/quiz",
+        headers={"Authorization": "Bearer good-token"},
+        json={"topic": "Normalization", "count": 7},
+    )
+    assert bad_count.status_code == 422
+
+    captured = {}
+
+    def _fake_quiz(topic, count, filename=None, user_id=None):
+        captured["args"] = (topic, count, filename, user_id)
+        return {
+            "quiz_id": "quiz-1",
+            "topic": topic,
+            "count": count,
+            "questions": [
+                {
+                    "id": f"q{i}",
+                    "question": f"Q{i}?",
+                    "options": ["A", "B", "C", "D"],
+                }
+                for i in range(1, count + 1)
+            ],
+        }
+
+    monkeypatch.setattr(main, "generate_quiz", _fake_quiz)
+
+    resp = client.post(
+        "/quiz",
+        headers={"Authorization": "Bearer good-token"},
+        json={
+            "topic": "Normalization",
+            "count": 5,
+            "filename": "dbms.pdf",
+            "user_id": "spoofed",
+        },
+    )
+    assert resp.status_code == 200
+    assert captured["args"] == ("Normalization", 5, "dbms.pdf", "user-uuid-123")
+    data = resp.json()
+    assert len(data["questions"]) == 5
+    assert all(len(q["options"]) == 4 for q in data["questions"])
+    assert all("correct_index" not in q for q in data["questions"])

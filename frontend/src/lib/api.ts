@@ -27,6 +27,19 @@ export interface TopicsResponse {
   cached: boolean;
 }
 
+export interface QuizQuestion {
+  id: string;
+  question: string;
+  options: string[];
+}
+
+export interface QuizResponse {
+  quiz_id: string;
+  topic: string;
+  count: number;
+  questions: QuizQuestion[];
+}
+
 interface RequestOptions {
   method?: "GET" | "POST";
   token?: string;
@@ -160,6 +173,22 @@ export function fetchTopics(
     token,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ filename, refresh }),
+    onSlowServer,
+  });
+}
+
+export function generateQuiz(
+  token: string,
+  topic: string,
+  count: 5 | 10,
+  filename: string | null,
+  onSlowServer?: () => void
+): Promise<QuizResponse> {
+  return apiRequest<QuizResponse>("/quiz", {
+    method: "POST",
+    token,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topic, count, filename }),
     onSlowServer,
   });
 }

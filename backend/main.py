@@ -1,6 +1,7 @@
 """FastAPI backend for EduMind AI with Supabase Auth verification."""
 
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, status
 from pydantic import BaseModel, ConfigDict
@@ -9,7 +10,7 @@ import config
 from core.chunker import chunk_pages
 from core.pdf_reader import extract_pages
 from core.rag import answer
-from core.study import extract_important_topics
+from core.study import extract_important_topics, generate_quiz
 from core.vector_store import _get_supabase_client, add_chunks, list_indexed_pdfs
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -33,6 +34,16 @@ class TopicsRequest(BaseModel):
 
     filename: str
     refresh: bool = False
+
+
+class QuizRequest(BaseModel):
+    """Payload for ``POST /quiz`` (``user_id`` is always derived from the auth token)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    topic: str
+    count: Literal[5, 10] = 5
+    filename: str | None = None
 
 
 def _http_error_from_runtime(exc: RuntimeError) -> HTTPException:
@@ -192,5 +203,26 @@ def get_topics(
             else status.HTTP_400_BAD_REQUEST
         )
         raise HTTPException(status_code=code, detail=msg) from exc
+    except RuntimeError as exc:
+        raise _http_error_from_runtime(exc) from exc
+
+
+@app.post("/quiz")
+def create_quiz(
+    payload: QuizRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> dict:
+    """Generate 5 or 10 MCQs; correct answers stay stored in Supabase only."""
+    try:
+        return generate_quiz(
+            payload.topic,
+            payload.count,
+            payload.filename,
+            user_id=user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
     except RuntimeError as exc:
         raise _http_error_from_runtime(exc) from exc
