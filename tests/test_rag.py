@@ -46,12 +46,21 @@ def test_answer_uses_context_only_and_builds_citations_from_metadata(monkeypatch
         "num_ctx": 8192,
     }
     assert "ONLY the context" in captured["prompt"]
+    assert "NOT_FOUND" in captured["prompt"]
     assert "Second Normal Form (2NF)" in captured["prompt"]
     assert "2NF removes partial dependencies." in result["answer"]
     assert len(result["sources"]) == 1
     assert result["sources"][0]["file"] == "dbms.pdf"
     assert result["sources"][0]["page"] == 12
     assert "partial dependencies" in result["sources"][0]["snippet"]
+    assert result["retrieved"] == [
+        {
+            "file": "dbms.pdf",
+            "page": 12,
+            "distance": 0.12,
+            "within_threshold": True,
+        }
+    ]
 
 
 def test_answer_without_matching_chunks_skips_llm(monkeypatch):
@@ -63,8 +72,93 @@ def test_answer_without_matching_chunks_skips_llm(monkeypatch):
     monkeypatch.setattr(rag, "ChatOllama", _should_not_be_called)
 
     result = rag.answer("Anything?", "dbms.pdf")
+    assert result["answer"] == "Information not found"
     assert result["sources"] == []
-    assert "could not find" in result["answer"].lower()
+    assert result["retrieved"] == []
+
+
+def test_answer_skips_llm_when_all_chunks_exceed_max_distance(monkeypatch):
+    monkeypatch.setattr(
+        rag,
+        "search",
+        lambda q, f: [
+            {
+                "file": "dbms.pdf",
+                "page": 3,
+                "text": "Database schema concepts.",
+                "distance": 0.85,
+            }
+        ],
+    )
+
+    def _should_not_be_called(**kwargs):
+        raise AssertionError("ChatOllama should not be called when distance > MAX_DISTANCE")
+
+    monkeypatch.setattr(rag, "ChatOllama", _should_not_be_called)
+
+    result = rag.answer("Who won the 2011 cricket World Cup?", "dbms.pdf")
+    assert result["answer"] == "Information not found"
+    assert result["sources"] == []
+    assert result["retrieved"] == [
+        {
+            "file": "dbms.pdf",
+            "page": 3,
+            "distance": 0.85,
+            "within_threshold": False,
+        }
+    ]
+
+
+def test_model_not_found_token_maps_to_message_with_no_sources(monkeypatch):
+    monkeypatch.setattr(
+        rag,
+        "search",
+        lambda q, f: [
+            {"file": "dbms.pdf", "page": 4, "text": "Unrelated DBMS text.", "distance": 0.4}
+        ],
+    )
+
+    class _NotFoundLLM:
+        def __init__(self, **kwargs):
+            pass
+
+        def invoke(self, prompt):
+            return SimpleNamespace(content="NOT_FOUND")
+
+    monkeypatch.setattr(rag, "ChatOllama", _NotFoundLLM)
+
+    result = rag.answer("Who won the 2011 cricket World Cup?", "dbms.pdf")
+    assert result["answer"] == "Information not found"
+    assert result["sources"] == []
+    assert len(result["retrieved"]) == 1
+
+
+def test_only_chunks_within_max_distance_enter_context_and_sources(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        rag,
+        "search",
+        lambda q, f: [
+            {"file": "dbms.pdf", "page": 12, "text": "NEAR_CHUNK", "distance": 0.3},
+            {"file": "dbms.pdf", "page": 20, "text": "FAR_CHUNK", "distance": 0.9},
+        ],
+    )
+
+    class _FakeLLM:
+        def __init__(self, **kwargs):
+            pass
+
+        def invoke(self, prompt):
+            captured["prompt"] = prompt
+            return SimpleNamespace(content="Grounded answer.")
+
+    monkeypatch.setattr(rag, "ChatOllama", _FakeLLM)
+
+    result = rag.answer("Question?", "dbms.pdf")
+    assert "NEAR_CHUNK" in captured["prompt"]
+    assert "FAR_CHUNK" not in captured["prompt"]
+    assert [s["page"] for s in result["sources"]] == [12]
+    assert [r["within_threshold"] for r in result["retrieved"]] == [True, False]
 
 
 def test_answer_rejects_empty_question():

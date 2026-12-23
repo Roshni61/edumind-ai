@@ -4,6 +4,7 @@ import hashlib
 
 import streamlit as st
 
+from config import MAX_DISTANCE
 from core.chunker import chunk_pages
 from core.pdf_reader import extract_pages
 from core.rag import answer
@@ -97,6 +98,9 @@ with tab_chat:
             placeholder="Ask a question about the selected PDF...",
             key="chat_question",
         )
+        debug_mode = st.toggle(
+            "Debug: show retrieval distances", value=False, key="chat_debug"
+        )
         if st.button("Ask", key="chat_ask"):
             if not question.strip():
                 st.warning("Please enter a question.")
@@ -119,6 +123,20 @@ with tab_chat:
                 for src in chat_result["sources"]:
                     st.markdown(f"**Source: {src['file']}, page {src['page']}**")
                     st.caption(src["snippet"])
+
+            if debug_mode:
+                st.subheader("Debug: Retrieval Distances")
+                st.caption(f"MAX_DISTANCE = {MAX_DISTANCE}")
+                retrieved = chat_result.get("retrieved", [])
+                if retrieved:
+                    for item in retrieved:
+                        status = "kept" if item["within_threshold"] else "filtered out"
+                        st.write(
+                            f"- `{item['file']}`, page {item['page']} — "
+                            f"distance `{item['distance']:.4f}` ({status})"
+                        )
+                else:
+                    st.caption("No chunks retrieved.")
 
 with tab_topics:
     st.write("Coming soon")
