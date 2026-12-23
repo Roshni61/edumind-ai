@@ -251,3 +251,64 @@ def test_quiz_requires_auth_validates_count_and_hides_answers(client, monkeypatc
     assert len(data["questions"]) == 5
     assert all(len(q["options"]) == 4 for q in data["questions"])
     assert all("correct_index" not in q for q in data["questions"])
+
+
+def test_submit_quiz_and_progress_endpoints(client, monkeypatch):
+    assert (
+        client.post("/quiz/quiz-1/submit", json={"answers": {"q1": 0}}).status_code
+        == 401
+    )
+    assert client.get("/progress").status_code == 401
+
+    def _fake_submit(quiz_id, answers, user_id=None):
+        assert quiz_id == "quiz-1"
+        assert user_id == "user-uuid-123"
+        return {
+            "attempt_id": "a1",
+            "quiz_id": quiz_id,
+            "topic": "Normalization",
+            "score": 3,
+            "total": 5,
+            "percentage": 60.0,
+            "results": [],
+        }
+
+    monkeypatch.setattr(main, "submit_quiz", _fake_submit)
+    submit_resp = client.post(
+        "/quiz/quiz-1/submit",
+        headers={"Authorization": "Bearer good-token"},
+        json={"answers": {"q1": 0, "q2": 0, "q3": 0, "q4": 1, "q5": 2}},
+    )
+    assert submit_resp.status_code == 200
+    assert submit_resp.json()["percentage"] == 60.0
+
+    # Duplicate submission returns 409 Conflict.
+    def _already_submitted(quiz_id, answers, user_id=None):
+        raise ValueError("This quiz has already been submitted.")
+
+    monkeypatch.setattr(main, "submit_quiz", _already_submitted)
+    dup_resp = client.post(
+        "/quiz/quiz-1/submit",
+        headers={"Authorization": "Bearer good-token"},
+        json={"answers": {"q1": 0}},
+    )
+    assert dup_resp.status_code == 409
+
+    monkeypatch.setattr(
+        main,
+        "get_progress",
+        lambda user_id=None: {
+            "history": [],
+            "topic_averages": [],
+            "weak_topics": [],
+        },
+    )
+    prog_resp = client.get(
+        "/progress", headers={"Authorization": "Bearer good-token"}
+    )
+    assert prog_resp.status_code == 200
+    assert set(prog_resp.json().keys()) == {
+        "history",
+        "topic_averages",
+        "weak_topics",
+    }

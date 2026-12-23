@@ -4,10 +4,14 @@ import { AuthForm } from "./components/AuthForm";
 import {
   askQuestion,
   fetchDocuments,
+  fetchProgress,
   fetchTopics,
   generateQuiz,
+  type ProgressResponse,
   type QuizResponse,
+  type QuizSubmitResponse,
   type SourceCitation,
+  submitQuiz,
   type TopicItem,
   uploadDocument,
 } from "./lib/api";
@@ -54,9 +58,9 @@ export function App() {
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [language, setLanguage] = useState<string>("English");
-  const [activeView, setActiveView] = useState<"chat" | "topics" | "quiz">(
-    "chat"
-  );
+  const [activeView, setActiveView] = useState<
+    "chat" | "topics" | "quiz" | "progress"
+  >("chat");
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
@@ -72,8 +76,14 @@ export function App() {
   const [quizCount, setQuizCount] = useState<5 | 10>(5);
   const [quiz, setQuiz] = useState<QuizResponse | null>(null);
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+  const [quizResult, setQuizResult] = useState<QuizSubmitResponse | null>(null);
+  const [quizSubmitting, setQuizSubmitting] = useState(false);
   const [quizLoading, setQuizLoading] = useState(false);
   const [quizError, setQuizError] = useState<string | null>(null);
+
+  const [progress, setProgress] = useState<ProgressResponse | null>(null);
+  const [progressLoading, setProgressLoading] = useState(false);
+  const [progressError, setProgressError] = useState<string | null>(null);
 
   const [slowServer, setSlowServer] = useState(false);
 
@@ -131,8 +141,33 @@ export function App() {
       setTopicsByDoc({});
       setQuiz(null);
       setQuizAnswers({});
+      setQuizResult(null);
+      setProgress(null);
     }
   }, [session?.access_token, loadDocuments]);
+
+  const loadProgress = useCallback(async (token: string) => {
+    setProgressLoading(true);
+    setProgressError(null);
+    setSlowServer(false);
+    try {
+      const data = await fetchProgress(token, () => setSlowServer(true));
+      setProgress(data);
+    } catch (err) {
+      setProgressError(
+        err instanceof Error ? err.message : "Failed to load progress."
+      );
+    } finally {
+      setProgressLoading(false);
+      setSlowServer(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeView === "progress" && session?.access_token) {
+      void loadProgress(session.access_token);
+    }
+  }, [activeView, session?.access_token, loadProgress]);
 
   async function handleGenerateQuiz(event: FormEvent) {
     event.preventDefault();
@@ -142,6 +177,7 @@ export function App() {
     setQuizLoading(true);
     setQuizError(null);
     setQuizAnswers({});
+    setQuizResult(null);
     setSlowServer(false);
     try {
       const response = await generateQuiz(
@@ -159,6 +195,31 @@ export function App() {
       );
     } finally {
       setQuizLoading(false);
+      setSlowServer(false);
+    }
+  }
+
+  async function handleSubmitQuiz() {
+    if (!quiz || !session?.access_token || quizResult) return;
+
+    setQuizSubmitting(true);
+    setQuizError(null);
+    setSlowServer(false);
+    try {
+      const submitted = await submitQuiz(
+        session.access_token,
+        quiz.quiz_id,
+        quizAnswers,
+        () => setSlowServer(true)
+      );
+      setQuizResult(submitted);
+      void loadProgress(session.access_token);
+    } catch (err) {
+      setQuizError(
+        err instanceof Error ? err.message : "Failed to submit quiz."
+      );
+    } finally {
+      setQuizSubmitting(false);
       setSlowServer(false);
     }
   }
@@ -484,6 +545,17 @@ export function App() {
             >
               Quiz
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveView("progress")}
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                activeView === "progress"
+                  ? "bg-indigo-600 text-white"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              Progress
+            </button>
           </div>
 
           {activeView === "chat" ? (
@@ -680,7 +752,7 @@ export function App() {
                   </div>
                 )}
             </div>
-          ) : (
+          ) : activeView === "quiz" ? (
             <div className="flex-1 p-5">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
@@ -755,52 +827,110 @@ export function App() {
                     </span>
                   </div>
 
-                  {quiz.questions.map((q, qIndex) => (
+                  {quizResult && (
                     <div
-                      key={q.id}
-                      className="rounded-xl border border-slate-200 bg-slate-50 p-4"
+                      className={`rounded-xl border px-4 py-3 text-sm font-medium ${
+                        quizResult.percentage < 60
+                          ? "border-amber-200 bg-amber-50 text-amber-900"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-900"
+                      }`}
                     >
-                      <p className="text-sm font-medium text-slate-900">
-                        {qIndex + 1}. {q.question}
-                      </p>
-                      <div className="mt-3 space-y-2">
-                        {q.options.map((option, optIndex) => {
-                          const selected = quizAnswers[q.id] === optIndex;
-                          const label = String.fromCharCode(65 + optIndex);
-                          return (
-                            <label
-                              key={`${q.id}-${optIndex}`}
-                              className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-sm transition ${
-                                selected
-                                  ? "border-indigo-600 bg-indigo-50 text-indigo-900"
-                                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                              }`}
-                            >
-                              <input
-                                type="radio"
-                                name={q.id}
-                                checked={selected}
-                                onChange={() =>
-                                  setQuizAnswers((prev) => ({
-                                    ...prev,
-                                    [q.id]: optIndex,
-                                  }))
-                                }
-                                className="accent-indigo-600"
-                              />
-                              <span className="font-semibold">{label}.</span>
-                              <span>{option}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
+                      Score: {quizResult.score} of {quizResult.total} (
+                      {quizResult.percentage}%)
                     </div>
-                  ))}
+                  )}
 
-                  <p className="text-xs text-slate-500">
-                    Correct answers are kept securely on the server and are not
-                    sent before submission.
-                  </p>
+                  {quiz.questions.map((q, qIndex) => {
+                    const feedback = quizResult?.results.find(
+                      (item) => item.id === q.id
+                    );
+                    return (
+                      <div
+                        key={q.id}
+                        className="rounded-xl border border-slate-200 bg-slate-50 p-4"
+                      >
+                        <p className="text-sm font-medium text-slate-900">
+                          {qIndex + 1}. {q.question}
+                        </p>
+                        <div className="mt-3 space-y-2">
+                          {q.options.map((option, optIndex) => {
+                            const selected = quizAnswers[q.id] === optIndex;
+                            const isCorrectOpt =
+                              feedback?.correct_index === optIndex;
+                            const isWrongSelection =
+                              feedback && selected && !feedback.is_correct;
+                            const label = String.fromCharCode(65 + optIndex);
+
+                            let optStyle =
+                              "border-slate-200 bg-white text-slate-700 hover:bg-slate-100";
+                            if (feedback) {
+                              if (isCorrectOpt) {
+                                optStyle =
+                                  "border-emerald-500 bg-emerald-50 text-emerald-900";
+                              } else if (isWrongSelection) {
+                                optStyle =
+                                  "border-red-400 bg-red-50 text-red-900";
+                              }
+                            } else if (selected) {
+                              optStyle =
+                                "border-indigo-600 bg-indigo-50 text-indigo-900";
+                            }
+
+                            return (
+                              <label
+                                key={`${q.id}-${optIndex}`}
+                                className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-sm transition ${
+                                  feedback ? "cursor-default" : "cursor-pointer"
+                                } ${optStyle}`}
+                              >
+                                <input
+                                  type="radio"
+                                  name={q.id}
+                                  checked={selected}
+                                  disabled={Boolean(feedback) || quizSubmitting}
+                                  onChange={() =>
+                                    setQuizAnswers((prev) => ({
+                                      ...prev,
+                                      [q.id]: optIndex,
+                                    }))
+                                  }
+                                  className="accent-indigo-600"
+                                />
+                                <span className="font-semibold">{label}.</span>
+                                <span>{option}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        {feedback?.explanation && (
+                          <p className="mt-2.5 text-xs text-slate-600">
+                            <span className="font-semibold">Explanation:</span>{" "}
+                            {feedback.explanation}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {!quizResult && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <p className="text-xs text-slate-500">
+                        Correct answers are stored securely on the server and
+                        revealed only after you submit.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={
+                          quizSubmitting ||
+                          Object.keys(quizAnswers).length === 0
+                        }
+                        onClick={() => void handleSubmitQuiz()}
+                        className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {quizSubmitting ? "Submitting..." : "Submit quiz"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -808,6 +938,168 @@ export function App() {
                 <div className="mt-12 text-center text-sm text-slate-500">
                   Enter a topic and choose 5 or 10 questions to generate a
                   practice quiz.
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Progress
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Your quiz history, topic averages, and weak topics below 60%
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={progressLoading}
+                  onClick={() =>
+                    session?.access_token &&
+                    void loadProgress(session.access_token)
+                  }
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+                >
+                  {progressLoading ? "Refreshing..." : "Refresh"}
+                </button>
+              </div>
+
+              {progressError && (
+                <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                  {progressError}
+                </div>
+              )}
+
+              {progressLoading && !progress && (
+                <p className="mt-6 text-sm text-slate-500">
+                  Loading progress...
+                </p>
+              )}
+
+              {progress && (
+                <div className="mt-5 space-y-6">
+                  <section>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Weak Topics (below 60%)
+                    </h3>
+                    {progress.weak_topics.length === 0 ? (
+                      <p className="mt-2 text-sm text-slate-500">
+                        No weak topics yet. Keep it up!
+                      </p>
+                    ) : (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {progress.weak_topics.map((item) => (
+                          <span
+                            key={item.topic}
+                            className="rounded-full border border-red-200 bg-red-50 px-3 py-1 text-xs font-medium text-red-700"
+                          >
+                            {item.topic}: {item.average}%
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  <section>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Topic Averages
+                    </h3>
+                    {progress.topic_averages.length === 0 ? (
+                      <p className="mt-2 text-sm text-slate-500">
+                        Submit a quiz to see topic averages.
+                      </p>
+                    ) : (
+                      <div className="mt-2 space-y-2.5">
+                        {progress.topic_averages.map((item) => (
+                          <div
+                            key={item.topic}
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3"
+                          >
+                            <div className="flex items-center justify-between text-sm">
+                              <span className="font-medium text-slate-900">
+                                {item.topic}
+                              </span>
+                              <span
+                                className={`font-semibold ${
+                                  item.average < 60
+                                    ? "text-red-600"
+                                    : "text-emerald-700"
+                                }`}
+                              >
+                                {item.average}% ({item.attempts}{" "}
+                                {item.attempts === 1 ? "attempt" : "attempts"})
+                              </span>
+                            </div>
+                            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                              <div
+                                className={`h-full rounded-full ${
+                                  item.average < 60
+                                    ? "bg-red-500"
+                                    : "bg-emerald-500"
+                                }`}
+                                style={{
+                                  width: `${Math.min(100, Math.max(0, item.average))}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  <section>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Quiz History
+                    </h3>
+                    {progress.history.length === 0 ? (
+                      <p className="mt-2 text-sm text-slate-500">
+                        No quiz attempts recorded yet.
+                      </p>
+                    ) : (
+                      <div className="mt-2 overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full text-left text-sm">
+                          <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                            <tr>
+                              <th className="px-4 py-2.5">Topic</th>
+                              <th className="px-4 py-2.5">Score</th>
+                              <th className="px-4 py-2.5">Percent</th>
+                              <th className="px-4 py-2.5">Date</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            {progress.history.map((item) => (
+                              <tr key={item.attempt_id}>
+                                <td className="px-4 py-2.5 font-medium text-slate-900">
+                                  {item.topic}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-700">
+                                  {item.score} / {item.total}
+                                </td>
+                                <td
+                                  className={`px-4 py-2.5 font-semibold ${
+                                    item.percentage < 60
+                                      ? "text-red-600"
+                                      : "text-emerald-700"
+                                  }`}
+                                >
+                                  {item.percentage}%
+                                </td>
+                                <td className="px-4 py-2.5 text-xs text-slate-500">
+                                  {item.created_at
+                                    ? new Date(
+                                        item.created_at
+                                      ).toLocaleString()
+                                    : "—"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
                 </div>
               )}
             </div>

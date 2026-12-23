@@ -396,3 +396,102 @@ def save_quiz(
         raise _raise_friendly_error(exc) from exc
 
     return str(resp.data[0]["id"])
+
+
+def get_quiz_for_user(quiz_id: str, user_id: str | None = None) -> dict | None:
+    """Fetch a quiz owned by ``user_id`` (including stored correct answers)."""
+    uid = _get_user_id(user_id)
+    try:
+        client = _get_supabase_client()
+        resp = (
+            client.table("quizzes")
+            .select("id,user_id,document_id,topic,question_count,questions")
+            .eq("id", quiz_id)
+            .eq("user_id", uid)
+            .limit(1)
+            .execute()
+        )
+    except (RuntimeError, ValueError):
+        raise
+    except Exception as exc:
+        raise _raise_friendly_error(exc) from exc
+
+    return resp.data[0] if resp.data else None
+
+
+def get_attempt_for_quiz(quiz_id: str) -> dict | None:
+    """Return an existing attempt row for ``quiz_id``, or ``None`` if not yet submitted."""
+    try:
+        client = _get_supabase_client()
+        resp = (
+            client.table("attempts")
+            .select("id,quiz_id,topic,score,total,percentage,created_at")
+            .eq("quiz_id", quiz_id)
+            .limit(1)
+            .execute()
+        )
+    except (RuntimeError, ValueError):
+        raise
+    except Exception as exc:
+        raise _raise_friendly_error(exc) from exc
+
+    return resp.data[0] if resp.data else None
+
+
+def save_attempt(
+    quiz_id: str,
+    user_id: str | None,
+    topic: str,
+    score: int,
+    total: int,
+    percentage: float,
+    answers: dict[str, int],
+) -> dict:
+    """Persist a single graded attempt for a quiz in Supabase."""
+    uid = _get_user_id(user_id)
+    try:
+        client = _get_supabase_client()
+        resp = (
+            client.table("attempts")
+            .insert(
+                {
+                    "quiz_id": quiz_id,
+                    "user_id": uid,
+                    "topic": topic,
+                    "score": score,
+                    "total": total,
+                    "percentage": percentage,
+                    "answers": answers,
+                }
+            )
+            .execute()
+        )
+    except (RuntimeError, ValueError):
+        raise
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "23505" in msg or "duplicate key" in msg or "unique constraint" in msg:
+            raise ValueError("This quiz has already been submitted.") from exc
+        raise _raise_friendly_error(exc) from exc
+
+    return resp.data[0]
+
+
+def list_attempts(user_id: str | None = None) -> list[dict]:
+    """Return all quiz attempts for ``user_id`` ordered newest first."""
+    uid = _get_user_id(user_id)
+    try:
+        client = _get_supabase_client()
+        resp = (
+            client.table("attempts")
+            .select("id,quiz_id,topic,score,total,percentage,created_at")
+            .eq("user_id", uid)
+            .order("created_at", desc=True)
+            .execute()
+        )
+    except (RuntimeError, ValueError):
+        raise
+    except Exception as exc:
+        raise _raise_friendly_error(exc) from exc
+
+    return list(resp.data or [])

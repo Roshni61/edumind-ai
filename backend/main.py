@@ -10,7 +10,12 @@ import config
 from core.chunker import chunk_pages
 from core.pdf_reader import extract_pages
 from core.rag import answer
-from core.study import extract_important_topics, generate_quiz
+from core.study import (
+    extract_important_topics,
+    generate_quiz,
+    get_progress,
+    submit_quiz,
+)
 from core.vector_store import _get_supabase_client, add_chunks, list_indexed_pdfs
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -44,6 +49,14 @@ class QuizRequest(BaseModel):
     topic: str
     count: Literal[5, 10] = 5
     filename: str | None = None
+
+
+class SubmitQuizRequest(BaseModel):
+    """Payload for ``POST /quiz/{quiz_id}/submit``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    answers: dict[str, int]
 
 
 def _http_error_from_runtime(exc: RuntimeError) -> HTTPException:
@@ -224,5 +237,37 @@ def create_quiz(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
+    except RuntimeError as exc:
+        raise _http_error_from_runtime(exc) from exc
+
+
+@app.post("/quiz/{quiz_id}/submit")
+def submit_quiz_attempt(
+    quiz_id: str,
+    payload: SubmitQuizRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> dict:
+    """Grade and record a single submission for a quiz owned by the authenticated user."""
+    try:
+        return submit_quiz(quiz_id, payload.answers, user_id=user_id)
+    except ValueError as exc:
+        msg = str(exc)
+        lower = msg.lower()
+        if "already been submitted" in lower:
+            code = status.HTTP_409_CONFLICT
+        elif "not found" in lower:
+            code = status.HTTP_404_NOT_FOUND
+        else:
+            code = status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg) from exc
+    except RuntimeError as exc:
+        raise _http_error_from_runtime(exc) from exc
+
+
+@app.get("/progress")
+def read_progress(user_id: str = Depends(get_current_user_id)) -> dict:
+    """Return quiz history, topic averages, and weak topics (< 60%) for the user."""
+    try:
+        return get_progress(user_id=user_id)
     except RuntimeError as exc:
         raise _http_error_from_runtime(exc) from exc

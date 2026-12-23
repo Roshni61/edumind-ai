@@ -40,6 +40,49 @@ export interface QuizResponse {
   questions: QuizQuestion[];
 }
 
+export interface QuizResultItem {
+  id: string;
+  question: string;
+  selected_index: number | null;
+  correct_index: number;
+  is_correct: boolean;
+  explanation: string;
+}
+
+export interface QuizSubmitResponse {
+  attempt_id: string;
+  quiz_id: string;
+  topic: string;
+  score: number;
+  total: number;
+  percentage: number;
+  results: QuizResultItem[];
+}
+
+export interface AttemptHistoryItem {
+  attempt_id: string;
+  quiz_id: string;
+  topic: string;
+  score: number;
+  total: number;
+  percentage: number;
+  created_at: string;
+}
+
+export interface TopicAverage {
+  topic: string;
+  average: number;
+  attempts: number;
+  score: number;
+  total: number;
+}
+
+export interface ProgressResponse {
+  history: AttemptHistoryItem[];
+  topic_averages: TopicAverage[];
+  weak_topics: TopicAverage[];
+}
+
 interface RequestOptions {
   method?: "GET" | "POST";
   token?: string;
@@ -189,6 +232,32 @@ export function generateQuiz(
     token,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ topic, count, filename }),
+    onSlowServer,
+  });
+}
+
+export function submitQuiz(
+  token: string,
+  quizId: string,
+  answers: Record<string, number>,
+  onSlowServer?: () => void
+): Promise<QuizSubmitResponse> {
+  return apiRequest<QuizSubmitResponse>(`/quiz/${quizId}/submit`, {
+    method: "POST",
+    token,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ answers }),
+    onSlowServer,
+  });
+}
+
+export function fetchProgress(
+  token: string,
+  onSlowServer?: () => void
+): Promise<ProgressResponse> {
+  return apiRequest<ProgressResponse>("/progress", {
+    method: "GET",
+    token,
     onSlowServer,
   });
 }

@@ -322,3 +322,5 @@ def test_schema_sql_contains_required_definitions():
     assert "enable row level security" in lower
     assert "create or replace function match_chunks" in lower
     assert "<=>" in lower
+    assert "create table if not exists attempts" in lower
+    assert "alter table attempts enable row level security" in lower

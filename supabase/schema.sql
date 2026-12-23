@@ -109,6 +109,30 @@ create index if not exists idx_quizzes_user_id
 
 alter table quizzes enable row level security;
 
+-- Quiz attempts: one attempt per quiz, scoped by user_id with RLS.
+create table if not exists attempts (
+    id uuid primary key default gen_random_uuid(),
+    quiz_id uuid not null unique references quizzes(id) on delete cascade,
+    user_id uuid not null,
+    topic text not null,
+    score integer not null check (score >= 0),
+    total integer not null check (total > 0),
+    percentage double precision not null check (percentage >= 0 and percentage <= 100),
+    answers jsonb not null,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_attempts_user_created
+    on attempts (user_id, created_at desc);
+
+alter table attempts enable row level security;
+
+drop policy if exists "Users read own attempts" on attempts;
+create policy "Users read own attempts"
+    on attempts
+    for select
+    using (auth.uid() = user_id);
+
 -- Similarity search using cosine distance (<=>), scoped by user and optional document.
 create or replace function match_chunks(
     query_embedding vector(768),

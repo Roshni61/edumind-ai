@@ -207,3 +207,111 @@ def test_generate_quiz_fails_after_second_invalid_attempt(monkeypatch):
     with pytest.raises(ValueError, match="after retry"):
         study.generate_quiz("Normalization", 5, "dbms.pdf", user_id="u1")
     assert calls == 2
+
+
+def test_submit_quiz_grades_three_of_five_as_60_percent_and_blocks_resubmit(monkeypatch):
+    questions = [
+        {
+            "id": f"q{i}",
+            "question": f"Q{i}?",
+            "options": ["A", "B", "C", "D"],
+            "correct_index": 0,
+            "explanation": "A is right",
+        }
+        for i in range(1, 6)
+    ]
+    attempts = {}
+
+    monkeypatch.setattr(
+        study,
+        "get_quiz_for_user",
+        lambda qid, user_id=None: {
+            "id": qid,
+            "topic": "Normalization",
+            "questions": questions,
+        }
+        if qid == "quiz-1"
+        else None,
+    )
+    monkeypatch.setattr(
+        study, "get_attempt_for_quiz", lambda qid: attempts.get(qid)
+    )
+
+    def _fake_save(quiz_id, user_id, topic, score, total, percentage, answers):
+        row = {
+            "id": "attempt-1",
+            "quiz_id": quiz_id,
+            "topic": topic,
+            "score": score,
+            "total": total,
+            "percentage": percentage,
+        }
+        attempts[quiz_id] = row
+        return row
+
+    monkeypatch.setattr(study, "save_attempt", _fake_save)
+
+    result = study.submit_quiz(
+        "quiz-1",
+        {"q1": 0, "q2": 0, "q3": 0, "q4": 1, "q5": 2},
+        user_id="u1",
+    )
+
+    assert result["score"] == 3
+    assert result["total"] == 5
+    assert result["percentage"] == 60.0
+    assert sum(1 for r in result["results"] if r["is_correct"]) == 3
+
+    with pytest.raises(ValueError, match="already been submitted"):
+        study.submit_quiz("quiz-1", {"q1": 0}, user_id="u1")
+
+
+def test_get_progress_computes_topic_averages_and_weak_topics(monkeypatch):
+    monkeypatch.setattr(
+        study,
+        "list_attempts",
+        lambda user_id=None: [
+            {
+                "id": "a1",
+                "quiz_id": "q1",
+                "topic": "Normalization",
+                "score": 3,
+                "total": 5,
+                "percentage": 60.0,
+                "created_at": "2026-12-23T10:00:00Z",
+            },
+            {
+                "id": "a2",
+                "quiz_id": "q2",
+                "topic": "Indexing",
+                "score": 2,
+                "total": 5,
+                "percentage": 40.0,
+                "created_at": "2026-12-23T09:00:00Z",
+            },
+            {
+                "id": "a3",
+                "quiz_id": "q3",
+                "topic": "Indexing",
+                "score": 3,
+                "total": 5,
+                "percentage": 60.0,
+                "created_at": "2026-12-23T08:00:00Z",
+            },
+        ],
+    )
+
+    progress = study.get_progress(user_id="u1")
+
+    assert len(progress["history"]) == 3
+    assert progress["topic_averages"][0] == {
+        "topic": "Indexing",
+        "average": 50.0,
+        "attempts": 2,
+        "score": 5,
+        "total": 10,
+    }
+    assert progress["topic_averages"][1]["topic"] == "Normalization"
+    assert progress["topic_averages"][1]["average"] == 60.0
+    # Strictly below 60%: Indexing (50%) is weak, Normalization (60%) is not.
+    assert [w["topic"] for w in progress["weak_topics"]] == ["Indexing"]

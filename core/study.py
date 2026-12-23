@@ -6,8 +6,12 @@ import re
 import config
 from core.rag import _get_llm, _raise_llm_error
 from core.vector_store import (
+    get_attempt_for_quiz,
     get_cached_topics,
     get_document_id_and_chunks,
+    get_quiz_for_user,
+    list_attempts,
+    save_attempt,
     save_cached_topics,
     save_quiz,
     search,
@@ -16,6 +20,7 @@ from core.vector_store import (
 MAX_TOPICS = 10
 BATCH_CHAR_LIMIT = 12000
 ALLOWED_QUIZ_COUNTS = (5, 10)
+WEAK_TOPIC_THRESHOLD = 60.0
 
 _BATCH_PROMPT = """Extract the most important study topics from the document excerpt below.
 Use ONLY the provided content and exact page numbers shown as [Page N].
@@ -335,4 +340,140 @@ def generate_quiz(
         "topic": topic,
         "count": count,
         "questions": public_questions,
+    }
+
+
+def submit_quiz(
+    quiz_id: str,
+    answers: dict[str, int],
+    user_id: str | None = None,
+) -> dict:
+    """Grade a quiz attempt server-side (allowed once per quiz) and save it."""
+    quiz_id = quiz_id.strip()
+    if not quiz_id:
+        raise ValueError("Quiz ID is required.")
+
+    quiz = get_quiz_for_user(quiz_id, user_id=user_id)
+    if not quiz:
+        raise ValueError("Quiz not found.")
+
+    if get_attempt_for_quiz(quiz_id) is not None:
+        raise ValueError("This quiz has already been submitted.")
+
+    questions = quiz.get("questions") or []
+    total = len(questions)
+    if total == 0:
+        raise ValueError("Quiz has no questions to grade.")
+
+    score = 0
+    results: list[dict] = []
+    sanitized_answers: dict[str, int] = {}
+
+    for q in questions:
+        q_id = str(q["id"])
+        correct_index = int(q["correct_index"])
+        selected = answers.get(q_id)
+        if (
+            isinstance(selected, bool)
+            or not isinstance(selected, int)
+            or selected not in (0, 1, 2, 3)
+        ):
+            selected_index = None
+            is_correct = False
+        else:
+            selected_index = selected
+            sanitized_answers[q_id] = selected
+            is_correct = selected == correct_index
+
+        if is_correct:
+            score += 1
+
+        results.append(
+            {
+                "id": q_id,
+                "question": q["question"],
+                "selected_index": selected_index,
+                "correct_index": correct_index,
+                "is_correct": is_correct,
+                "explanation": q.get("explanation", ""),
+            }
+        )
+
+    percentage = round((score / total) * 100, 1)
+    attempt = save_attempt(
+        quiz_id=quiz_id,
+        user_id=user_id,
+        topic=quiz["topic"],
+        score=score,
+        total=total,
+        percentage=percentage,
+        answers=sanitized_answers,
+    )
+
+    return {
+        "attempt_id": str(attempt["id"]),
+        "quiz_id": quiz_id,
+        "topic": quiz["topic"],
+        "score": score,
+        "total": total,
+        "percentage": percentage,
+        "results": results,
+    }
+
+
+def get_progress(user_id: str | None = None) -> dict:
+    """Summarize a user's quiz history, topic averages, and weak topics (< 60%)."""
+    attempts = list_attempts(user_id=user_id)
+    history = [
+        {
+            "attempt_id": str(row["id"]),
+            "quiz_id": str(row["quiz_id"]),
+            "topic": str(row["topic"]),
+            "score": int(row["score"]),
+            "total": int(row["total"]),
+            "percentage": float(row["percentage"]),
+            "created_at": str(row.get("created_at", "")),
+        }
+        for row in attempts
+    ]
+
+    grouped: dict[str, dict] = {}
+    for item in history:
+        key = item["topic"].strip().lower()
+        if key not in grouped:
+            grouped[key] = {
+                "topic": item["topic"],
+                "percentages": [],
+                "attempts": 0,
+                "score": 0,
+                "total": 0,
+            }
+        bucket = grouped[key]
+        bucket["percentages"].append(item["percentage"])
+        bucket["attempts"] += 1
+        bucket["score"] += item["score"]
+        bucket["total"] += item["total"]
+
+    topic_averages = [
+        {
+            "topic": bucket["topic"],
+            "average": round(
+                sum(bucket["percentages"]) / len(bucket["percentages"]), 1
+            ),
+            "attempts": bucket["attempts"],
+            "score": bucket["score"],
+            "total": bucket["total"],
+        }
+        for bucket in grouped.values()
+    ]
+    topic_averages.sort(key=lambda entry: (entry["average"], entry["topic"].lower()))
+
+    weak_topics = [
+        entry for entry in topic_averages if entry["average"] < WEAK_TOPIC_THRESHOLD
+    ]
+
+    return {
+        "history": history,
+        "topic_averages": topic_averages,
+        "weak_topics": weak_topics,
     }
