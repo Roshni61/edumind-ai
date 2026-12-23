@@ -1,9 +1,3 @@
+-r backend/requirements.txt
 streamlit
-pypdf
-supabase
-langchain
-langchain-ollama
-langchain-text-splitters
-google-genai
-langchain-google-genai
 pytest

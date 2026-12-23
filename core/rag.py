@@ -99,7 +99,9 @@ def _get_llm():
     )
 
 
-def answer(question: str, filename: str | None = None) -> dict:
+def answer(
+    question: str, filename: str | None = None, user_id: str | None = None
+) -> dict:
     """Retrieve relevant chunks and generate a grounded answer with metadata citations.
 
     Returns ``{"answer": str, "sources": list[dict], "retrieved": list[dict]}``.
@@ -112,7 +114,10 @@ def answer(question: str, filename: str | None = None) -> dict:
         raise ValueError("Please enter a question.")
 
     max_distance = config.MAX_DISTANCE
-    chunks = search(question, filename)
+    if user_id is None:
+        chunks = search(question, filename)
+    else:
+        chunks = search(question, filename, user_id=user_id)
     retrieved = [
         {
             "file": chunk["file"],
