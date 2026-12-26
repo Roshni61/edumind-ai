@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, status
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 
 import config
@@ -21,6 +22,19 @@ from core.vector_store import _get_supabase_client, add_chunks, list_indexed_pdf
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 app = FastAPI(title="EduMind AI API")
+
+allowed_origins = [
+    origin.strip().rstrip("/")
+    for origin in config.FRONTEND_ORIGIN.split(",")
+    if origin.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class AskRequest(BaseModel):

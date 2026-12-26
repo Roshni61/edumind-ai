@@ -41,6 +41,9 @@ TEST_USER_ID = os.getenv(
     "TEST_USER_ID", "00000000-0000-0000-0000-000000000001"
 ).strip()
 
+# Deployment settings
+FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").strip()
+
 # Chunking and retrieval settings
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150

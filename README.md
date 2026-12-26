@@ -99,3 +99,22 @@ Build the frontend:
 cd frontend
 npm run build
 ```
+
+## Deploy Backend on Render
+
+No files are saved to local disk: uploaded PDFs are parsed in memory and stored in Supabase.
+
+1. Push the repository to GitHub/GitLab.
+2. In Render, choose **New → Blueprint** and select this repository (reads [render.yaml](render.yaml)).
+3. Fill in the secret/environment values prompted by Render:
+   - `LLM_PROVIDER=gemini` (pre-filled)
+   - `GEMINI_API_KEY`
+   - `SUPABASE_URL`
+   - `SUPABASE_SERVICE_KEY`
+   - `FRONTEND_ORIGIN` (your deployed frontend URL, without a trailing slash)
+4. Deploy. Render builds with `pip install -r backend/requirements.txt`, starts `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`, and checks `/health`.
+5. Verify the deployment:
+   ```text
+   https://<app>.onrender.com/health  ->  {"status":"ok"}
+   ```
+
