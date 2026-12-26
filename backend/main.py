@@ -23,11 +23,10 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 app = FastAPI(title="EduMind AI API")
 
-allowed_origins = [
-    origin.strip().rstrip("/")
-    for origin in config.FRONTEND_ORIGIN.split(",")
-    if origin.strip()
-]
+frontend_origin = config.FRONTEND_ORIGIN.strip().rstrip("/")
+allowed_origins = (
+    [frontend_origin] if frontend_origin and frontend_origin != "*" else []
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,

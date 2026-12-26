@@ -118,3 +118,18 @@ No files are saved to local disk: uploaded PDFs are parsed in memory and stored 
    https://<app>.onrender.com/health  ->  {"status":"ok"}
    ```
 
+## Deploy Frontend on Vercel
+
+1. In Vercel, import this repository and set **Root Directory** to `frontend`.
+2. Vercel detects Vite automatically and uses [frontend/vercel.json](frontend/vercel.json) for SPA rewrites (`/(.*)` → `/index.html`).
+3. Set the three environment variables in Vercel (**Settings → Environment Variables**):
+   - `VITE_API_URL` — your Render backend URL (e.g. `https://<app>.onrender.com`)
+   - `VITE_SUPABASE_URL` — your Supabase project URL
+   - `VITE_SUPABASE_ANON_KEY` — your Supabase anon/public key
+4. Deploy the site and copy its production URL (e.g. `https://<site>.vercel.app`).
+5. On Render, set `FRONTEND_ORIGIN` to **only** that exact Vercel URL (without a trailing slash). Wildcards and extra origins are not enabled by default.
+6. In Supabase (**Authentication → URL Configuration**):
+   - Set **Site URL** to `https://<site>.vercel.app`
+   - Add `https://<site>.vercel.app` and `https://<site>.vercel.app/**` to **Redirect URLs**
+7. Verify the live site: sign in with email, upload a PDF, ask a question, and confirm the answer includes page citations.
+
