@@ -27,16 +27,18 @@ export function AuthForm() {
           throw signInError;
         }
       } else {
-        const { error: signUpError } = await supabase.auth.signUp({
+        const { data, error: signUpError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
         });
         if (signUpError) {
           throw signUpError;
         }
-        setInfo(
-          "Account created. Check your email to confirm your address, or sign in if email confirmation is disabled."
-        );
+        if (!data.session) {
+          setInfo(
+            "Account created! Check your email to confirm your address before signing in."
+          );
+        }
       }
     } catch (err) {
       setError(
