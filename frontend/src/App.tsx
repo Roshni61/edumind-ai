@@ -15,6 +15,15 @@ import {
   type TopicItem,
   uploadDocument,
 } from "./lib/api";
+import {
+  appendDemoProgress,
+  buildDemoQuiz,
+  DEMO_DOCUMENTS,
+  DEMO_INITIAL_PROGRESS,
+  DEMO_TOPICS,
+  getDemoAnswer,
+  gradeDemoQuiz,
+} from "./lib/demoData";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 
 const LANGUAGES = [
@@ -47,6 +56,7 @@ function formatPagesLabel(pages: string): string {
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [demoMode, setDemoMode] = useState(false);
 
   const [documents, setDocuments] = useState<string[]>([]);
   const [docsLoading, setDocsLoading] = useState(false);
@@ -132,6 +142,20 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (demoMode) {
+      setDocuments(DEMO_DOCUMENTS);
+      setSelectedDoc(DEMO_DOCUMENTS[0]);
+      setProgress(DEMO_INITIAL_PROGRESS);
+      setDocsError(null);
+      setUploadError(null);
+      setUploadMessage(null);
+      setAskError(null);
+      setTopicsError(null);
+      setQuizError(null);
+      setProgressError(null);
+      return;
+    }
+
     if (session?.access_token) {
       void loadDocuments(session.access_token);
     } else {
@@ -144,7 +168,7 @@ export function App() {
       setQuizResult(null);
       setProgress(null);
     }
-  }, [session?.access_token, loadDocuments]);
+  }, [demoMode, session?.access_token, loadDocuments]);
 
   const loadProgress = useCallback(async (token: string) => {
     setProgressLoading(true);
@@ -164,15 +188,25 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (activeView === "progress" && session?.access_token) {
+    if (!demoMode && activeView === "progress" && session?.access_token) {
       void loadProgress(session.access_token);
     }
-  }, [activeView, session?.access_token, loadProgress]);
+  }, [demoMode, activeView, session?.access_token, loadProgress]);
 
   async function handleGenerateQuiz(event: FormEvent) {
     event.preventDefault();
     const trimmed = quizTopic.trim();
-    if (!trimmed || !session?.access_token) return;
+    if (!trimmed) return;
+
+    if (demoMode) {
+      setQuizError(null);
+      setQuizAnswers({});
+      setQuizResult(null);
+      setQuiz(buildDemoQuiz(trimmed, quizCount));
+      return;
+    }
+
+    if (!session?.access_token) return;
 
     setQuizLoading(true);
     setQuizError(null);
@@ -200,7 +234,18 @@ export function App() {
   }
 
   async function handleSubmitQuiz() {
-    if (!quiz || !session?.access_token || quizResult) return;
+    if (!quiz || quizResult) return;
+
+    if (demoMode) {
+      const graded = gradeDemoQuiz(quiz, quizAnswers);
+      setQuizResult(graded);
+      setProgress((prev) =>
+        appendDemoProgress(prev ?? DEMO_INITIAL_PROGRESS, graded)
+      );
+      return;
+    }
+
+    if (!session?.access_token) return;
 
     setQuizSubmitting(true);
     setQuizError(null);
@@ -225,7 +270,18 @@ export function App() {
   }
 
   async function handleLoadTopics(refresh = false) {
-    if (!selectedDoc || !session?.access_token) return;
+    if (!selectedDoc) return;
+
+    if (demoMode) {
+      setTopicsError(null);
+      setTopicsByDoc((prev) => ({
+        ...prev,
+        [selectedDoc]: { topics: DEMO_TOPICS, cached: !refresh },
+      }));
+      return;
+    }
+
+    if (!session?.access_token) return;
     setTopicsLoading(true);
     setTopicsError(null);
     setSlowServer(false);
@@ -253,7 +309,17 @@ export function App() {
   async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file || !session?.access_token) return;
+    if (!file) return;
+
+    if (demoMode) {
+      setUploadError(null);
+      setUploadMessage(
+        "Demo mode uses the built-in dbms.pdf sample. Sign in to upload your own PDFs."
+      );
+      return;
+    }
+
+    if (!session?.access_token) return;
 
     setUploadError(null);
     setUploadMessage(null);
@@ -291,7 +357,7 @@ export function App() {
   async function handleAsk(event: FormEvent) {
     event.preventDefault();
     const trimmed = question.trim();
-    if (!trimmed || !session?.access_token) return;
+    if (!trimmed) return;
 
     setAskError(null);
     setQuestion("");
@@ -302,6 +368,21 @@ export function App() {
       content: trimmed,
     };
     setMessages((prev) => [...prev, userMsg]);
+
+    if (demoMode) {
+      const demoResp = getDemoAnswer(trimmed, selectedDoc);
+      const assistantMsg: ChatMessage = {
+        id: `a-${Date.now()}`,
+        role: "assistant",
+        content: demoResp.answer,
+        sources: demoResp.sources,
+      };
+      setMessages((prev) => [...prev, assistantMsg]);
+      return;
+    }
+
+    if (!session?.access_token) return;
+
     setAsking(true);
     setSlowServer(false);
 
@@ -331,10 +412,19 @@ export function App() {
   }
 
   async function handleSignOut() {
+    if (demoMode) {
+      setDemoMode(false);
+      setMessages([]);
+      setTopicsByDoc({});
+      setQuiz(null);
+      setQuizAnswers({});
+      setQuizResult(null);
+      return;
+    }
     await supabase?.auth.signOut();
   }
 
-  if (!isSupabaseConfigured) {
+  if (!isSupabaseConfigured && !demoMode) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
         <div className="max-w-lg rounded-2xl border border-amber-200 bg-white p-6 shadow-sm">
@@ -357,12 +447,19 @@ export function App() {
               <code>VITE_SUPABASE_ANON_KEY</code>
             </li>
           </ul>
+          <button
+            type="button"
+            onClick={() => setDemoMode(true)}
+            className="mt-5 w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
+          >
+            Try Demo (Instant Login)
+          </button>
         </div>
       </div>
     );
   }
 
-  if (authLoading) {
+  if (authLoading && !demoMode) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
         <p className="text-sm text-slate-500">Loading session...</p>
@@ -370,8 +467,8 @@ export function App() {
     );
   }
 
-  if (!session) {
-    return <AuthForm />;
+  if (!session && !demoMode) {
+    return <AuthForm onEnterDemo={() => setDemoMode(true)} />;
   }
 
   return (
@@ -404,7 +501,7 @@ export function App() {
           </label>
 
           <span className="hidden text-xs text-slate-500 md:inline">
-            {session.user.email}
+            {demoMode ? "Demo Mode (sample dbms.pdf)" : session?.user.email}
           </span>
 
           <button
@@ -412,10 +509,18 @@ export function App() {
             onClick={() => void handleSignOut()}
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100"
           >
-            Sign out
+            {demoMode ? "Exit demo" : "Sign out"}
           </button>
         </div>
       </header>
+
+      {demoMode && (
+        <div className="border-b border-indigo-200 bg-indigo-50 px-6 py-2 text-center text-xs text-indigo-800 sm:text-sm">
+          Demo Mode — exploring built-in sample <code>dbms.pdf</code> data
+          locally. Click <strong>Exit demo</strong> anytime to sign in with
+          Supabase.
+        </div>
+      )}
 
       {slowServer && (
         <div className="border-b border-amber-200 bg-amber-50 px-6 py-2 text-center text-sm text-amber-800">
@@ -461,7 +566,13 @@ export function App() {
               <button
                 type="button"
                 disabled={docsLoading}
-                onClick={() => void loadDocuments(session.access_token)}
+                onClick={() => {
+                  if (demoMode) {
+                    setDocuments(DEMO_DOCUMENTS);
+                  } else if (session?.access_token) {
+                    void loadDocuments(session.access_token);
+                  }
+                }}
                 className="text-xs font-medium text-indigo-600 hover:underline disabled:opacity-50"
               >
                 Refresh
@@ -955,10 +1066,13 @@ export function App() {
                 <button
                   type="button"
                   disabled={progressLoading}
-                  onClick={() =>
-                    session?.access_token &&
-                    void loadProgress(session.access_token)
-                  }
+                  onClick={() => {
+                    if (demoMode) {
+                      setProgress((prev) => prev ?? DEMO_INITIAL_PROGRESS);
+                    } else if (session?.access_token) {
+                      void loadProgress(session.access_token);
+                    }
+                  }}
                   className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
                 >
                   {progressLoading ? "Refreshing..." : "Refresh"}

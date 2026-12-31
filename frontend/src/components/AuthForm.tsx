@@ -1,7 +1,11 @@
 import { FormEvent, useState } from "react";
 import { supabase } from "../lib/supabase";
 
-export function AuthForm() {
+interface AuthFormProps {
+  onEnterDemo?: () => void;
+}
+
+export function AuthForm({ onEnterDemo }: AuthFormProps) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -146,6 +150,22 @@ export function AuthForm() {
             {mode === "signin" ? "Sign up" : "Sign in"}
           </button>
         </div>
+
+        {onEnterDemo && (
+          <div className="mt-5 border-t border-slate-200 pt-5">
+            <button
+              type="button"
+              onClick={onEnterDemo}
+              className="w-full rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100"
+            >
+              Try Demo (Instant Login)
+            </button>
+            <p className="mt-2 text-center text-xs text-slate-500">
+              Explore Chat, Topics, Quiz &amp; Progress with sample{" "}
+              <code>dbms.pdf</code> data — no sign-up required.
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );
