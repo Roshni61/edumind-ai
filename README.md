@@ -2,6 +2,9 @@
 
 AI-powered PDF study assistant with cited RAG answers, cached important topics, MCQ quizzes, and progress tracking.
 
+- **Live Frontend (Vercel):** https://edumind-ai-ten-blond.vercel.app
+- **GitHub Repository:** https://github.com/Roshni61/edumind-ai
+
 ## Architecture
 
 ```text
